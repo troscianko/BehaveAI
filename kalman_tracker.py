@@ -147,6 +147,7 @@ class KalmanTracker:
 		# while the other decays untouched. The detection itself is excluded from normal
 		# matching (it neither corrects a track nor spawns a new one).
 		merge_coasted = set()
+		index_map = list(range(len(detections)))
 		if self.merge_aware and len(preds) >= 2:
 			pred_pos = dict(preds)
 			remaining_idx = list(range(len(detections)))
@@ -175,6 +176,7 @@ class KalmanTracker:
 					if ta in merge_coasted:
 						break
 			detections = [detections[k] for k in remaining_idx]
+			index_map = remaining_idx
 			preds = [(tid, p) for tid, p in preds if tid not in merge_coasted]
 
 		track_ids = [t[0] for t in preds]
@@ -255,4 +257,4 @@ class KalmanTracker:
 
 		self._prune_duplicate_tracks()
 
-		return assigned_detects
+		return {index_map[k]: v for k, v in assigned_detects.items()}
