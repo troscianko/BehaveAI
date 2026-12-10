@@ -474,6 +474,8 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 				start_weights = os.path.join(final_backup, "train", "weights", "best.pt")
 				print(f'Training new {model_type} model using existing weights...')
 				model = YOLO(start_weights)
+				train_kwargs = {'workers': 0}
+				train_kwargs.update(extra_train_kwargs or {})
 				model.train(
 					data=yaml_path,
 					epochs=epochs,
@@ -481,7 +483,7 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 					project=project_path,
 					name="train",
 					exist_ok=True,
-					**(extra_train_kwargs or {})
+					**train_kwargs
 				)
 				move_to_expected(project_path, run_name="train", runs_root="runs")
 				print(f'Done training {model_type} model')
@@ -506,6 +508,8 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 		# Model missing -> do first-time training
 		print(f'{model_type} model not found, building it...')
 		model = YOLO(classifier)
+		train_kwargs = {'workers': 0}
+		train_kwargs.update(extra_train_kwargs or {})
 		model.train(
 			data=yaml_path,
 			epochs=epochs,
@@ -513,7 +517,7 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 			project=project_path,
 			name="train",
 			exist_ok=True,
-			**(extra_train_kwargs or {})
+			**train_kwargs
 		)
 		move_to_expected(project_path, run_name="train", runs_root="runs")
 		print(f'Done training {model_type} model')
