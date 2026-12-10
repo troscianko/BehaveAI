@@ -19,6 +19,7 @@ import subprocess
 # detections identically (single implementations of each - see CLAUDE.md)
 import box_geometry as bg
 from kalman_tracker import KalmanTracker
+from ultralytics_tracker import UltralyticsTracker
 
 
 # -------------------------
@@ -248,6 +249,7 @@ try:
 	centroid_merge_ratio  = float(config['DEFAULT'].get('centroid_merge_ratio','0.7'))
 	iou_thresh            = float(config['DEFAULT'].get('iou_thresh','0.95'))
 	merge_aware           = config['DEFAULT'].get('merge_aware','true').lower() == 'true'
+	tracker_type          = config['DEFAULT'].get('tracker_type','behaveai').lower()
 	line_thickness        = int(config['DEFAULT'].get('line_thickness','1'))
 	font_size             = float(config['DEFAULT'].get('font_size','0.5'))
 	frame_skip            = int(config['DEFAULT'].get('frame_skip','0'))
@@ -318,9 +320,11 @@ def make_tracker():
 	settings - same parameters as BehaveAI_classify_track.py. Like batch processing, the live
 	loop only runs motion/detection/tracking on every (frame_skip+1)th captured frame, so
 	consecutive update() calls are frame_skip+1 raw frames apart."""
-	return KalmanTracker(match_distance_ratio, delete_after_missed,
-	                     process_noise_pos_ratio, process_noise_vel_ratio, measurement_noise_ratio,
-	                     merge_aware=merge_aware, frames_per_step=frame_skip + 1)
+	if tracker_type == 'behaveai':
+		return KalmanTracker(match_distance_ratio, delete_after_missed,
+		                     process_noise_pos_ratio, process_noise_vel_ratio, measurement_noise_ratio,
+		                     merge_aware=merge_aware, frames_per_step=frame_skip + 1)
+	return UltralyticsTracker(tracker_type, frames_per_step=frame_skip + 1)
 
 
 # -------------------------
@@ -1267,9 +1271,12 @@ class CameraProcessor:
 				# ---- Tracking ----
 				# include each detection's own scale so the tracker gates/sizes its noise relative to body size
 				# instead of absolute pixels (scale is offset-invariant, so ROI-local coords are fine for it)
-				dets_for_tracker = [(d['centroid'][0]+ox, d['centroid'][1]+oy, bg.detection_scale(d))
+				dets_for_tracker = [(d['centroid'][0]+ox, d['centroid'][1]+oy, bg.detection_scale(d),
+				                     d['coords'][0]+ox, d['coords'][1]+oy, d['coords'][2]+ox, d['coords'][3]+oy,
+				                     max(d.get('primary_static_conf', 0), d.get('primary_motion_conf', 0)),
+				                     primary_classes.index(d['primary_class']) if d.get('primary_class') in primary_classes else 0)
 				                    for d in processed_detections]
-				assignment = self.tracker.update(dets_for_tracker)
+				assignment = self.tracker.update(dets_for_tracker, img=raw_frame)
 				last_processed = {'roi_offset': roi_offset, 'motion_image': motion_image,
 				                  'processed_detections': processed_detections, 'assignment': assignment}
 			else:

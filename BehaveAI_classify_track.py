@@ -14,6 +14,7 @@ import subprocess
 import sys
 import box_geometry as bg
 from kalman_tracker import KalmanTracker
+from ultralytics_tracker import UltralyticsTracker
 
 
 # --- NCNN helper utilities -----------------------
@@ -319,6 +320,7 @@ try:
 	centroid_merge_ratio = float(config['DEFAULT'].get('centroid_merge_ratio', '0.7'))
 	iou_thresh = float(config['DEFAULT'].get('iou_thresh', '0.95'))
 	merge_aware = config['DEFAULT'].get('merge_aware', 'true').lower() == 'true'
+	tracker_type = config['DEFAULT'].get('tracker_type', 'behaveai').lower()
 	line_thickness = int(config['DEFAULT'].get('line_thickness', '1'))
 	font_size = float(config['DEFAULT'].get('font_size', '0.5'))
 	frame_skip = int(config['DEFAULT'].get('frame_skip', '0'))
@@ -738,9 +740,12 @@ def process_video(file):
 			model_motion = YOLO(primary_motion_model_path)
 		
 		
-	tracker = KalmanTracker(match_distance_ratio, delete_after_missed,
-							 process_noise_pos_ratio, process_noise_vel_ratio, measurement_noise_ratio,
-							 merge_aware=merge_aware, frames_per_step=frame_skip + 1)
+	if tracker_type == 'behaveai':
+		tracker = KalmanTracker(match_distance_ratio, delete_after_missed,
+								 process_noise_pos_ratio, process_noise_vel_ratio, measurement_noise_ratio,
+								 merge_aware=merge_aware, frames_per_step=frame_skip + 1)
+	else:
+		tracker = UltralyticsTracker(tracker_type, frames_per_step=frame_skip + 1)
 
 	prev_frames, frame_idx = None, 0
 	csv_file = open(os.path.join(output_folder, base + "_tracking.csv"), 'w', newline='')
@@ -980,10 +985,14 @@ def process_video(file):
 	
 	
 			# Prepare for tracking - include each detection's own scale so the tracker can
-			# gate/size noise relative to body size instead of absolute pixels
-			dets_for_tracker = [(d['centroid'][0], d['centroid'][1], bg.detection_scale(d))
-								 for d in processed_detections]
-			assignment = tracker.update(dets_for_tracker)
+			# gate/size noise relative to body size instead of absolute pixels. Tuples also carry
+			# bbox/confidence/class, which only the ultralytics tracker backends use.
+			dets_for_tracker = [(d['centroid'][0], d['centroid'][1], bg.detection_scale(d),
+						d['coords'][0], d['coords'][1], d['coords'][2], d['coords'][3],
+						max(d.get('primary_static_conf', 0), d.get('primary_motion_conf', 0)),
+						primary_classes.index(d['primary_class']) if d.get('primary_class') in primary_classes else 0)
+						for d in processed_detections]
+			assignment = tracker.update(dets_for_tracker, img=frame)
 	
 			# ~ frame = motion_image ## enable this line ot save the motion video instead of static 
 	

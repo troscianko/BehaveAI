@@ -803,6 +803,12 @@ class SettingsEditorApp(tk.Tk):
 		self.kalman_meas_var = tk.DoubleVar(value=0.1)
 		ttk.Entry(tab4, textvariable=self.kalman_meas_var).grid(row=8, column=1, sticky='w', padx=8)
 
+		ttk.Label(tab4, text='Tracker backend').grid(row=9, column=0, sticky='w', padx=8, pady=(12,0))
+		self.tracker_type_var = tk.StringVar(value='behaveai')
+		ttk.Combobox(tab4, values=['behaveai', 'bytetrack', 'botsort', 'ocsort', 'deepocsort', 'fasttrack', 'tracktrack', 'bytetrax'],
+			textvariable=self.tracker_type_var, state='readonly').grid(row=9, column=1, sticky='w', padx=8, pady=(12,0))
+		self.tracker_type_var.trace_add('write', lambda *a: self._set_dirty())
+
 		# TAB 5: Display
 		tab5 = ttk.Frame(notebook)
 		notebook.add(tab5, text='Display Settings')
@@ -939,6 +945,7 @@ class SettingsEditorApp(tk.Tk):
 		self.centroid_merge_var.set(float(d.get('centroid_merge_ratio', fallback='0.7')))
 		self.iou_var.set(float(d.get('iou_thresh', fallback='0.4')))
 		self.merge_aware_var.set(self._str_to_bool(d.get('merge_aware', fallback='true')))
+		self.tracker_type_var.set(d.get('tracker_type', fallback='behaveai'))
 
 		if 'kalman' in self.cfg:
 			ksec = self.cfg['kalman']
@@ -1254,6 +1261,7 @@ class SettingsEditorApp(tk.Tk):
 		new_default['centroid_merge_ratio'] = str(self.centroid_merge_var.get())
 		new_default['iou_thresh'] = str(self.iou_var.get())
 		new_default['merge_aware'] = str(self.merge_aware_var.get()).lower()
+		new_default['tracker_type'] = self.tracker_type_var.get()
 
 		# ---- write kalman section (unchanged logic) ----
 		if 'kalman' not in self.cfg:

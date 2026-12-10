@@ -127,7 +127,7 @@ class KalmanTracker:
 		for tid in to_drop:
 			del self.tracks[tid]
 
-	def update(self, detections):
+	def update(self, detections, img=None):
 		"""detections: list of (x, y, size) - size is the detection's own estimated body scale
 		(see box_geometry.detection_scale). Returns a dict: detection_index -> track_id."""
 
@@ -166,7 +166,7 @@ class KalmanTracker:
 						continue  # these two tracks aren't close enough to plausibly be occluding each other
 					mid = (0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1]))
 					for k in remaining_idx:
-						dx, dy, dsz = detections[k]
+						dx, dy, dsz = detections[k][0], detections[k][1], detections[k][2]
 						if (np.hypot(dx - mid[0], dy - mid[1]) < self.merge_gate_mult * avg_scale
 								and dsz > self.merge_size_ratio * avg_scale):
 							self._coast(ta); self._coast(tb)
