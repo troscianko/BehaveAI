@@ -89,4 +89,12 @@ RGB 版：按 `video/frame` 用 `cv2.VideoCapture` 定位解码（同帧多提�
 
 ## 结果
 
-（实施后回填）
+T1–T6 全部完成（分支 feature/224-crop-pipeline，5+1 提交）。关键数字（复现：`eval_crops.py`）：
+
+- 提议器定值：thresh=60 / min_area=50（五档扫描：30/8 爆炸 232 个/帧；60/50 = 13.3±4.1 个/帧）。
+- 数据集：manifest 2529 行；drone 208/36、bird 10/1、background 1857/417（连续 5 帧段整段划分 val）。
+- 双臂 100ep：rgb top1=0.9846，motion top1=0.9802（drone 均 36/36；bg 误判 7 vs 9）。
+- 640 基线同 47 帧：drone 26/36 (0.722，10 失误全为漏检)，bird 4/6（小样本）。
+- 对照消融（用户指定，同一批 454 裁片）：rgb 0.9846 vs motion 0.9802 → 分类环节 RGB 已足够，假彩色无必要性证据。
+- 未答项：bird（提议召回仅 1/6，需补标 bird motion 框重建）。
+- 交付：crops_224/README.md、docs/2026-12-14-224-crop-vs-640-fullframe.md、eval_compare.json；判读栏留用户复核。
