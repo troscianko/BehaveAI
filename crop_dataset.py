@@ -200,6 +200,153 @@ def enumerate_frames(project_dir):
 	return frames
 
 
+def crop_topleft(cx, cy, W, H, size=CROP):
+	"""224 crop centred on (cx, cy), clamped INSIDE the frame (shift, never pad/scale)."""
+	x = int(round(cx - size / 2))
+	y = int(round(cy - size / 2))
+	x = max(0, min(W - size, x))
+	y = max(0, min(H - size, y))
+	return x, y
+
+
+def assign_runs(frames, run_len=5, val_every=5):
+	"""Split by whole consecutive runs per video (run_len frames each);
+	every val_every-th run goes to val -> ~20% and no twin-frame leakage."""
+	out = []
+	by_video = {}
+	for f in frames:
+		by_video.setdefault(f['video'], []).append(f)
+	for vid in sorted(by_video):
+		fs = sorted(by_video[vid], key=lambda r: r['frame'])
+		for i in range(0, len(fs), run_len):
+			chunk = fs[i:i + run_len]
+			split = 'val' if (i // run_len) % val_every == val_every - 1 else 'train'
+			for f in chunk:
+				g = dict(f)
+				g['split'] = split
+				out.append(g)
+	return out
+
+
+def write_crops(frames, cfg, args, out_dir):
+	"""Crop labelled/background proposals from RGB (video decode) and motion (saved jpg)."""
+	manifest_path = os.path.join(out_dir, 'manifest.csv')
+	rows = []
+	caps = {}
+	frame_ptrs = {}  # video -> next sequential read index
+	for f in frames:
+		frame_ptrs.setdefault(f['video'], 0)
+
+	for f in frames:
+		mj = os.path.join(cfg['project_dir'], 'annot_motion', 'images', 'train', f['base'] + '.jpg')
+		if not os.path.exists(mj):
+			mj = mj.replace('/train/', '/val/')
+		mimg = cv2.imread(mj)
+		if mimg is None:
+			print(f"  skip (motion jpg missing): {f['base']}")
+			continue
+		W, H = mimg.shape[1], mimg.shape[0]
+		gts = load_frame_gt(f['label_path'], cfg['motion_classes'], W, H) if f['n_gt'] else []
+		props = hot_proposals(mimg, args.hot_thresh, args.min_area)
+		recs, _st = match_proposals_to_gt(props, gts)
+
+		# RGB frame: sequential advance-decode to target frame (exact, no seek drift)
+		rgb = None
+		mp4 = os.path.join(cfg['input_dir'], f['video'] + '.mp4')
+		if os.path.exists(mp4):
+			if f['video'] not in caps:
+				c = cv2.VideoCapture(mp4)
+				caps[f['video']] = c
+				frame_ptrs[f['video']] = 0
+			cap = caps[f['video']]
+			ptr = frame_ptrs[f['video']]
+			if f['frame'] < ptr:  # frames sorted ascending per video; only on video switch
+				cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+				ptr = 0
+			while ptr < f['frame']:
+				ok, _ = cap.read()
+				if not ok:
+					break
+				ptr += 1
+			ok, rgb = cap.read()
+			if ok:
+				ptr += 1
+			else:
+				rgb = None
+			frame_ptrs[f['video']] = ptr
+		if rgb is not None and (rgb.shape[1], rgb.shape[0]) != (W, H):
+			rgb = cv2.resize(rgb, (W, H))
+
+		for r in recs:
+			if r['status'] == 'discarded':
+				continue
+			p = r['prop']
+			x, y = crop_topleft(p['cx'], p['cy'], W, H)
+			name = f"{f['base']}_{r['prop_idx']}.jpg"
+			for arm, img in (('rgb', rgb), ('motion', mimg)):
+				if img is None:
+					continue
+				dst = os.path.join(out_dir, arm, r['label'], f['split'])
+				os.makedirs(dst, exist_ok=True)
+				cv2.imwrite(os.path.join(dst, name), img[y:y + CROP, x:x + CROP])
+			rows.append([f['video'], f['frame'], f['split'], r['prop_idx'], r['label'],
+			             r['status'], round(p['cx']), round(p['cy']), p['area'],
+			             'rgb' if rgb is not None else 'motion_only', name])
+	for c in caps.values():
+		c.release()
+	import csv as _csv
+	with open(manifest_path, 'w', newline='') as fh:
+		w = _csv.writer(fh)
+		w.writerow(['video', 'frame', 'split', 'prop_idx', 'label', 'status',
+		            'cx', 'cy', 'area', 'arms', 'file'])
+		w.writerows(rows)
+	print(f"\nmanifest: {manifest_path} ({len(rows)} rows)")
+	return rows
+
+
+def contact_sheet(rows, cfg, out_dir, per_cell=8):
+	"""One review sheet per arm: rows=classes, 2x nearest upscale, red X = crop centre."""
+	import numpy as np
+	arms = ('rgb', 'motion')
+	labels = list(cfg['motion_classes']) + ['background']
+	for arm in arms:
+		cells, titles = [], []
+		for lab in labels:
+			cands = [r for r in rows if r[4] == lab and r[9] == 'rgb' and r[2] == 'val'] \
+				if arm == 'rgb' else [r for r in rows if r[4] == lab and r[2] == 'val']
+			cands = cands[:per_cell]
+			for r in cands:
+				p = os.path.join(out_dir, arm, lab, r[2], r[10])
+				im = cv2.imread(p)
+				if im is None:
+					continue
+				im = cv2.resize(im, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
+				cv2.drawMarker(im, (CROP, CROP), (0, 0, 255), cv2.MARKER_CROSS, 30, 2)
+				cells.append(im)
+				titles.append(f"{lab} {r[0][-11:]}#{r[1]}")
+		if not cells:
+			continue
+		w = 4
+		hs = [cells[i:i + w] for i in range(0, len(cells), w)]
+		pad = 6
+		rows_imgs = []
+		for hrow in hs:
+			h = max(c.shape[0] for c in hrow)
+			pieces = []
+			for c in hrow:
+				canvas = np.full((h, CROP * 2, 3), 30, np.uint8)
+				canvas[:c.shape[0], :c.shape[1]] = c
+				pieces.append(canvas)
+			while len(pieces) < w:
+				pieces.append(np.full((h, CROP * 2, 3), 30, np.uint8))
+			rows_imgs.append(np.hstack(pieces))
+		sheet = np.vstack([np.concatenate([r, np.full((pad, r.shape[1], 3), 30, np.uint8)], 0) for r in rows_imgs])
+		out = os.path.join(out_dir, 'review', f'sheet_{arm}.jpg')
+		os.makedirs(os.path.dirname(out), exist_ok=True)
+		cv2.imwrite(out, sheet)
+		print(f"contact sheet ({arm}, val crops, {len(cells)} cells) -> {out}  [判读待用户复核]")
+
+
 def main():
 	ap = argparse.ArgumentParser(description='BehaveAI 224-crop dataset builder')
 	ap.add_argument('--ini', default=None, help='path to project BehaveAI_settings.ini')
@@ -246,9 +393,13 @@ def main():
 	if args.stats > 0:
 		return run_stats(with_gt[:args.stats], cfg, args)
 
-	# T4 plug-in point (crop writing) runs below this line
-	print("ERROR: crop writing not yet implemented (T4 in plan)")
-	return 1
+	all_frames = with_gt + empty
+	assigned = assign_runs(all_frames)
+	os.makedirs(out_dir, exist_ok=True)
+	rows = write_crops(assigned, cfg, args, out_dir)
+	contact_sheet(rows, cfg, out_dir)
+	print("done")
+	return 0
 
 
 if __name__ == '__main__':
