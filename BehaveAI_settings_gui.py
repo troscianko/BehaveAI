@@ -678,6 +678,11 @@ class SettingsEditorApp(tk.Tk):
 		_path_row(tab_paths, 'Training video clips directory',  self.clips_dir_var, 0)
 		_path_row(tab_paths, 'Batch video input directory',  self.input_dir_var, 1)
 		_path_row(tab_paths, 'Batch video output directory', self.output_dir_var, 2)
+
+		self.write_detected_video_var = tk.BooleanVar(value=False)
+		ttk.Checkbutton(tab_paths, text='Write annotated video (_detected.mp4)',
+						variable=self.write_detected_video_var,
+						command=self._set_dirty).grid(row=3, column=0, sticky='w', padx=8, pady=6)
 	
 
 		# TAB 2: Motion-from-colour strategy
@@ -906,6 +911,7 @@ class SettingsEditorApp(tk.Tk):
 		self.rgb_mult_var.set(d.get('rgb_multipliers', fallback='4,4,4'))
 		self.frame_skip_var.set(int(d.get('frame_skip', fallback='0')))
 		self.motion_threshold_var.set(int(d.get('motion_threshold', fallback='0')))
+		self.write_detected_video_var.set(self._str_to_bool(d.get('write_detected_video', fallback='false')))
 		# ~ self.scale_factor_var.set(float(d.get('scale_factor', fallback='1.0')))
 
 		# Save a snapshot of motion-related settings for later change detection
@@ -1242,6 +1248,7 @@ class SettingsEditorApp(tk.Tk):
 		new_default['rgb_multipliers'] = self.rgb_mult_var.get()
 		new_default['frame_skip'] = str(self.frame_skip_var.get())
 		new_default['motion_threshold'] = str(self.motion_threshold_var.get())
+		new_default['write_detected_video'] = str(self.write_detected_video_var.get()).lower()
 		# ~ new_default['scale_factor'] = str(self.scale_factor_var.get())
 	
 		# model type
