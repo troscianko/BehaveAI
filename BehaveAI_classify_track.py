@@ -4,6 +4,7 @@ import csv
 import os
 import glob
 from ultralytics import YOLO
+from motion_render import MotionRenderer
 import configparser
 import time
 import shutil
@@ -748,6 +749,9 @@ def process_video(file):
 							 merge_aware=merge_aware, frames_per_step=frame_skip + 1)
 
 	prev_frames, frame_idx = None, 0
+	motion_renderer = MotionRenderer(strategy, expA, expB, lum_weight, rgb_multipliers,
+	                                 chromatic_tail_only == 'true', motion_threshold,
+	                                 strip_rows=256, parallel=4)
 	csv_file = open(os.path.join(output_folder, base + "_tracking.csv"), 'w', newline='')
 	csv_writer = csv.writer(csv_file)
 	# Updated CSV header with four streams
@@ -781,37 +785,13 @@ def process_video(file):
 			frame = raw_frame.copy()
 			if prev_frames is None:
 				prev_frames = [gray.copy() for _ in range(3)]
+				motion_renderer.step(gray)  # prime EMAs with the same seed
 				continue
 			
 			# only process motion information if necessary
 			if primary_motion_classes[0] != '0':
-	
-				diffs = [cv2.absdiff(prev_frames[j], gray) for j in range(3)]
-				
-				if strategy == 'exponential':
-					prev_frames[0] = gray
-					prev_frames[1] = cv2.addWeighted(prev_frames[1], expA, gray, expA2, 0)
-					prev_frames[2] = cv2.addWeighted(prev_frames[2], expB, gray, expB2, 0)
-				elif strategy == 'sequential':
-					prev_frames[2] = prev_frames[1]
-					prev_frames[1] = prev_frames[0]
-					prev_frames[0] = gray
-
-
-				if chromatic_tail_only == 'true':
-					tb = cv2.subtract(diffs[0], diffs[1])	
-					tr = cv2.subtract(diffs[2], diffs[1])
-					tg = cv2.subtract(diffs[1], diffs[0])
-							
-					blue = cv2.addWeighted(gray, lum_weight, tb, rgb_multipliers[2], motion_threshold)
-					green = cv2.addWeighted(gray, lum_weight, tg, rgb_multipliers[1], motion_threshold)
-					red = cv2.addWeighted(gray, lum_weight, tr, rgb_multipliers[0], motion_threshold)
-				else:
-					blue = cv2.addWeighted(gray, lum_weight, diffs[0], rgb_multipliers[2], motion_threshold)
-					green = cv2.addWeighted(gray, lum_weight, diffs[1], rgb_multipliers[1], motion_threshold)
-					red = cv2.addWeighted(gray, lum_weight, diffs[2], rgb_multipliers[0], motion_threshold)
-
-				motion_image = cv2.merge((blue, green, red)).astype(np.uint8)
+				# strip-fused renderer, bitwise-identical to the previous inline chain
+				motion_image = motion_renderer.step(gray)
 	
 			# Collect all primary detections
 			all_detections = []
