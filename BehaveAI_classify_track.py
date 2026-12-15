@@ -325,6 +325,7 @@ try:
 	frame_skip = int(config['DEFAULT'].get('frame_skip', '0'))
 	write_detected_video = config['DEFAULT'].get('write_detected_video', 'false').strip().lower() == 'true'
 	motion_use_y_plane = config['DEFAULT'].get('motion_use_y_plane', 'false').strip().lower() == 'true'
+	hw_decode = config['DEFAULT'].get('hw_decode', 'true').strip().lower() == 'true'
 
 	process_noise_pos_ratio = float(config['kalman'].get('process_noise_pos_ratio', '0.05'))
 	process_noise_vel_ratio = float(config['kalman'].get('process_noise_vel_ratio', '0.1'))
@@ -740,9 +741,19 @@ def process_video(file):
 	if motion_use_y_plane:
 		if use_y_plane:
 			import subprocess
+			cmd = ['ffmpeg', '-v', 'error']
+			if hw_decode:
+				probe = subprocess.run(
+					['ffmpeg', '-v', 'error', '-hwaccel', 'cuda', '-c:v', 'h264_cuvid',
+					 '-i', file, '-frames:v', '1', '-f', 'null', '-'],
+					stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+				if probe.returncode == 0:
+					cmd += ['-hwaccel', 'cuda', '-c:v', 'h264_cuvid']
+				else:
+					print("hw_decode: NVDEC probe failed, falling back to software decode")
 			ysrc = subprocess.Popen(
-				['ffmpeg', '-v', 'error', '-i', file, '-map', 'v:0',
-				 '-pix_fmt', 'gray', '-f', 'rawvideo', '-'],
+				cmd + ['-i', file, '-map', 'v:0',
+					   '-pix_fmt', 'gray', '-f', 'rawvideo', '-'],
 				stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
 				bufsize=native_w * native_h)
 		else:
