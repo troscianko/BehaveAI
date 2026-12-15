@@ -62,4 +62,5 @@ P0–P3 全部落地（4 提交，分支 feature/motion-render-speedup）。实�
 - 渲染器逐位一致门三重：合成夹具 selftest ok / 真实 4K 帧 30/30 array_equal / 端到端 CSV 0 差。
 - **放弃 C 融合核的原因（记录）**：cv2.addWeighted 的舍入随系数分派多套路径（S16 定点/fp32+rint/FMA 交替命中，仍有 ~5% 残差），且随 OpenCV 构建（IPP/指令集）漂移——外部复刻无法在部署面保证逐位一致；条带方案直接调同一批内核，构造上成立。渲染单项 60→29ms（strip=256, parallel=4）。
 - Y 平面漂移：|gray601−Y| p50=1 p90=1 p99=2 max=19 灰阶；开启需重烘训练图+重训，默认 false。
+- 档 A（NVDEC，后补提交 hw_decode 键，默认 true 仅在 y 平面管道生效，探测失败自动软解回退）：与软解臂 CSV 逐行全同、FPS 持平 20.5——ffmpeg 子进程解码本就被管道异步重叠，不在关键路径；本档收益=释放软解 CPU 占用，非吞吐。
 - 遗留：motion_use_y_plane 未挂 Settings GUI（仅 ini）；标注工具烘图路径未接渲染器（训练分布未动）；GPU/NVDEC 版本留作后续。
