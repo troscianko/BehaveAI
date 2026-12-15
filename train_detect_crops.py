@@ -37,16 +37,34 @@ def main():
 	res = model.val(data=args.data, project=os.path.join(os.path.dirname(args.data), 'runs'),
 	                name=name + '_val', exist_ok=True)
 	rd = res.results_dict
+	try:
+		# ultralytics>=8.3: per-class scores live on res.box matrices, not rd lists
+		support = {}
+		lbl_dir = os.path.join(args.data, 'labels', 'val')
+		for fn in os.listdir(lbl_dir):
+			if fn.endswith('.txt'):
+				for line in open(os.path.join(lbl_dir, fn)):
+					if line.strip():
+						cid = int(line.split()[0])
+						support[res.names[cid]] = support.get(res.names[cid], 0) + 1
+		per_class = {res.names[i]: {'precision': float(res.box.p[i]), 'recall': float(res.box.r[i]),
+		                            'mAP50': float(res.box.ap50[i]), 'mAP50_95': float(res.box.ap[i]),
+		                            'support': support.get(res.names[i])}
+		             for i in range(len(res.box.p))}
+	except (AttributeError, TypeError, IndexError, KeyError):
+		per_class = None
 	metrics = {'data': args.data, 'base': args.base, 'epochs': epochs, 'imgsz': args.imgsz,
-	           'mAP50': float(rd.get('metrics/mAP50', 0)),
-	           'mAP50_95': float(rd.get('metrics/mAP50-95', 0)),
-	           'per_class_map50': {res.names[i]: float(v) for i, v in enumerate(rd.get('metrics/mAP50(B)', [0]))}
-	           if 'metrics/mAP50(B)' in rd else None}
+	           'mAP50': float(rd.get('metrics/mAP50(B)', 0)),
+	           'mAP50_95': float(rd.get('metrics/mAP50-95(B)', rd.get('metrics/mAP50-95', 0))),
+	           'precision': float(rd.get('metrics/precision(B)', 0)),
+	           'recall': float(rd.get('metrics/recall(B)', 0)),
+	           'per_class': per_class}
 	if save_dir and os.path.isdir(save_dir):
 		with open(os.path.join(save_dir, 'metrics.json'), 'w') as f:
 			json.dump(metrics, f, ensure_ascii=False, indent=1)
 		print(f"metrics -> {save_dir}/metrics.json: mAP50={metrics['mAP50']:.4f} "
-		      f"mAP50-95={metrics['mAP50_95']:.4f} per-class={metrics['per_class_map50']}")
+		      f"mAP50-95={metrics['mAP50_95']:.4f} P={metrics['precision']:.4f} R={metrics['recall']:.4f} "
+		      f"per-class={metrics['per_class']}")
 	return 0
 
 
