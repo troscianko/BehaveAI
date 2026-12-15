@@ -88,4 +88,13 @@ proposal.py（提议器+夹具自测）与 crop 几何语义是主干缺件。
 
 ## 结果
 
-（实施后回填）
+### T0-T1（2026-12-15）
+- T0：main 已并 feature/224-crop-pipeline（cb67d83），proposal/crop_dataset selftest ok。
+- T1：建库完成，账全绿——1392 窗（目标 964 + 背景 428），**GT 对账 1032 = kept 1031 + dropped_edge 1**，
+  labels 行数吻合、尺寸异常 0。kept：drone 530 / bird 501；val 占比 ≈17%。
+  背景窗 428 为提议供给自然上限（未触 bg_factor 顶）。
+- **勘误（保留原文）**：风险节"bird 双重弱（样本 11）"基于 2026-12-14 旧库；用户补标后现库 bird=502 框，
+  该条款作废。val bird 窗级样本 80，per-class 外推仍按小样本口径处理。
+
+### T2-T6
+（进行中）

@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""
+Crop-domain DETECT dataset builder (plan docs/plans/2026-12-15-anno-crop-detect-plan.md T1).
+
+Windows: 640x640 crops from the 4K pseudo-colour motion images, centred on GT
+box centers (native resolution, clamp inside frame -- never scale/pad). Boxes are
+remapped to window coordinates; a box losing > edge_cut of its area to the window
+border is DROPPED (recorded, reconcilable). Background windows come from BE hot
+proposals that match no GT (the false-positive sources the detector must learn to
+reject), capped at bg_factor x target-window count.
+
+Output layout (ultralytics detect protocol):
+	<out>/images/{train,val}/*.jpg  <out>/labels/{train,val}/*.txt  <out>/dataset.yaml
+	<out>/manifest.csv  (one row per GT-window assignment AND per background window)
+
+Usage:
+	python3 build_detect_crops.py --selftest
+	python3 build_detect_crops.py --ini projects/drone/BehaveAI_settings.ini [--dry-run]
+	                              [--win 640] [--bg-factor 1.0] [--edge-cut 0.2] [--merge-dist 320]
+"""
+import argparse
+import csv
+import os
+import random
+import sys
+
+import cv2
+
+import crop_dataset as cd
+from proposal import hot_proposals
+
+
+def windows_for_frame(gts, props, W, H, win=640, merge_dist=320.0, edge_cut=0.2, bg_factor=1.0):
+	"""Pure core. Returns (windows, dropped, stats).
+	windows: [{x0,y0,gts:[{cls,cls_name,x1,y1,x2,y2 (window px, kept only)]}]
+	dropped: [{gt_idx, cls_name, out_frac}]  (kept=0 accounting)
+	Reconciliation: len(gts) == kept_total + len(dropped)."""
+	merged = []  # list of window dicts, centers greedy-clustered by merge_dist
+	for gi, g in enumerate(gts):
+		cx, cy = (g['x1'] + g['x2']) / 2.0, (g['y1'] + g['y2']) / 2.0
+		host = None
+		for wd in merged:
+			if (wd['cx'] - cx) ** 2 + (wd['cy'] - cy) ** 2 < merge_dist ** 2:
+				host = wd
+				break
+		if host is None:
+			host = {'cx': cx, 'cy': cy, 'gts': [gi]}
+			merged.append(host)
+		else:
+			host['gts'].append(gi)
+
+	windows, dropped = [], []
+	for wd in merged:
+		x0, y0 = cd.crop_topleft(wd['cx'], wd['cy'], W, H, size=win)
+		kept = []
+		for gi in wd['gts']:
+			g = gts[gi]
+			bx1, by1 = g['x1'] - x0, g['y1'] - y0
+			bx2, by2 = g['x2'] - x0, g['y2'] - y0
+			ix1, iy1 = max(bx1, 0), max(by1, 0)
+			ix2, iy2 = min(bx2, win), min(by2, win)
+			area = max(0.0, (bx2 - bx1)) * max(0.0, (by2 - by1))
+			in_area = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+			if area <= 0 or in_area / area < (1.0 - edge_cut):
+				dropped.append({'gt_idx': gi, 'cls_name': g['cls_name'],
+				                'out_frac': 1.0 - (in_area / area if area else 0.0)})
+				continue
+			kept.append({'cls': g['cls'], 'cls_name': g['cls_name'],
+			             'x1': ix1, 'y1': iy1, 'x2': ix2, 'y2': iy2, 'gt_idx': gi})
+		if kept:
+			windows.append({'x0': x0, 'y0': y0, 'gts': kept})
+
+	# background windows: unmatched proposals, deterministic subsample
+	bg_props = [p for i, p in enumerate(props)
+	            if not any((g['x1'] - cd.MATCH_PAD) <= p['cx'] <= (g['x2'] + cd.MATCH_PAD)
+	                       and (g['y1'] - cd.MATCH_PAD) <= p['cy'] <= (g['y2'] + cd.MATCH_PAD)
+	                       for g in gts)]
+	cap = max(0, int(round(bg_factor * len(windows))))
+	if len(bg_props) > cap:
+		bg_props = sorted(random.Random(42).sample(bg_props, cap), key=lambda p: -p['area'])
+	for p in bg_props:
+		x0, y0 = cd.crop_topleft(p['cx'], p['cy'], W, H, size=win)
+		windows.append({'x0': x0, 'y0': y0, 'gts': []})
+	stats = {'gt_total': len(gts), 'kept': sum(len(w['gts']) for w in windows),
+	         'dropped': len(dropped), 'target_windows': len([w for w in windows if w['gts']]),
+	         'bg_windows': len([w for w in windows if not w['gts']])}
+	return windows, dropped, stats
+
+
+def _selftest():
+	W = H = 1000
+	gts = [
+		{'cls': 0, 'cls_name': 'drone', 'x1': 200, 'y1': 200, 'x2': 240, 'y2': 230},   # G0 kept
+		{'cls': 0, 'cls_name': 'drone', 'x1': 300, 'y1': 210, 'x2': 330, 'y2': 240},   # G1 merges into G0's window
+		{'cls': 1, 'cls_name': 'bird',  'x1': 970, 'y1': 500, 'x2': 1050, 'y2': 560},  # G2 clipped by frame+window -> dropped
+		{'cls': 1, 'cls_name': 'bird',  'x1': 600, 'y1': 700, 'x2': 640, 'y2': 730},   # G3 own window kept
+	]
+	props = [
+		{'cx': 220, 'cy': 215, 'area': 100, 'x': 210, 'y': 205, 'w': 20, 'h': 15},  # matches G0
+		{'cx': 500, 'cy': 500, 'area': 90, 'x': 490, 'y': 490, 'w': 20, 'h': 20},   # bg candidate
+		{'cx': 800, 'cy': 100, 'area': 80, 'x': 790, 'y': 90, 'w': 20, 'h': 20},    # bg candidate
+		{'cx': 620, 'cy': 715, 'area': 70, 'x': 610, 'y': 705, 'w': 20, 'h': 20},   # matches G3
+	]
+	wins, dropped, st = windows_for_frame(gts, props, W, H, win=640, merge_dist=320.0,
+	                                      edge_cut=0.2, bg_factor=1.0)
+	# 手工推导的期望（预言不许自报）：
+	# G0 中心(220,215) G1 中心(315,225) 距离 95<320 -> 共窗; G2 中心(1010,530) 距 G1 中心 >320 独立窗;
+	# G2 框在 4K 已被 clamp 的窗里: 窗原点 x0=min(2160? no: min(1010-320, 1000-640)=360) y0=min(210,360)=210
+	#   -> mapped x1=970-360=610,x2=1050-360=690 -> 窗内面积 (640-610)*60=1800 / 总面积 80*60=4800 = 37.5% <80% -> dropped
+	# G3 中心(620,715) 独立窗 x0=min(300,360)=300 y0=min(395,360)=360 -> mapped (300,340)-(340,370) 全内 kept
+	assert st['gt_total'] == 4 and st['dropped'] == 1 and dropped[0]['cls_name'] == 'bird', (st, dropped)
+	assert st['kept'] == 3, st  # G0,G1,G3
+	target_wins = [w for w in wins if w['gts']]
+	assert len(target_wins) == 2, wins  # {G0,G1} 与 {G3}
+	w01 = [w for w in target_wins if len(w['gts']) == 2][0]
+	assert w01['x0'] == 0 and w01['y0'] == 0, w01  # crop_topleft(clamp 0)
+	g0 = [g for g in w01['gts'] if g['gt_idx'] == 0][0]
+	assert (g0['x1'], g0['y1'], g0['x2'], g0['y2']) == (200, 200, 240, 230), g0
+	# 背景：提议#1(500,500) 与 #2(800,100) 不命中任何 GT(±8px pad 判定)；cap=1.0*2 目标窗 -> 保 2 个
+	bg_wins = [w for w in wins if not w['gts']]
+	assert st['bg_windows'] == 2, (st, bg_wins)
+	# 对账恒等式
+	assert st['gt_total'] == st['kept'] + st['dropped']
+	# bg_factor=0.5 -> cap=1
+	wins2, _d, st2 = windows_for_frame(gts, props, W, H, win=640, merge_dist=320.0,
+	                                   edge_cut=0.2, bg_factor=0.5)
+	assert st2['bg_windows'] == 1, st2
+	print("ok")
+
+
+def to_yolo_line(g, win):
+	xc = (g['x1'] + g['x2']) / 2.0 / win
+	yc = (g['y1'] + g['y2']) / 2.0 / win
+	w_ = (g['x2'] - g['x1']) / win
+	h_ = (g['y2'] - g['y1']) / win
+	return f"{g['cls']} {xc:.6f} {yc:.6f} {w_:.6f} {h_:.6f}"
+
+
+def main():
+	ap = argparse.ArgumentParser()
+	ap.add_argument('--ini', default=None)
+	ap.add_argument('--out', default=None, help='default <project>/detect_crops_640')
+	ap.add_argument('--win', type=int, default=640)
+	ap.add_argument('--bg-factor', type=float, default=1.0)
+	ap.add_argument('--edge-cut', type=float, default=0.2)
+	ap.add_argument('--merge-dist', type=float, default=320.0)
+	ap.add_argument('--dry-run', action='store_true')
+	ap.add_argument('--selftest', action='store_true')
+	args = ap.parse_args()
+	if args.selftest:
+		return _selftest()
+	if not args.ini:
+		ap.error('--ini is required for build mode')
+
+	cfg = cd.load_config(args.ini)
+	out = args.out or os.path.join(cfg['project_dir'], 'detect_crops_640')
+	frames = cd.enumerate_frames(cfg['project_dir'])
+	assigned = cd.assign_runs(frames)  # 全部帧（含空标帧作额外背景来源候选）
+	cls_names = cfg['motion_classes']
+
+	rows, totals = [], {'frames': 0, 'gt_total': 0, 'kept': 0, 'dropped': 0,
+	                    'target_windows': 0, 'bg_windows': 0}
+	plan = []  # (frame, windows, dropped) 先算后写，dry-run 只看账
+	for f in assigned:
+		mj = os.path.join(cfg['project_dir'], 'annot_motion', 'images', 'train', f['base'] + '.jpg')
+		if not os.path.exists(mj):
+			mj = mj.replace('/train/', '/val/')
+		img = cv2.imread(mj)
+		if img is None:
+			continue
+		W, H = img.shape[1], img.shape[0]
+		gts = cd.load_frame_gt(f['label_path'], cls_names, W, H) if f['n_gt'] else []
+		props = hot_proposals(img, 60, 50)
+		wins, dropped, st = windows_for_frame(gts, props, W, H, args.win,
+		                                      args.merge_dist, args.edge_cut, args.bg_factor)
+		plan.append((f, img, wins, dropped, st))
+		totals['frames'] += 1
+		for k in ('gt_total', 'kept', 'dropped', 'target_windows', 'bg_windows'):
+			totals[k] += st[k]
+
+	print(f"project: {cfg['project_dir']}  win={args.win} bg_factor={args.bg_factor} "
+	      f"edge_cut={args.edge_cut} merge_dist={args.merge_dist}")
+	for f, img, wins, dropped, st in plan:
+		for w in wins:
+			x0, y0 = w['x0'], w['y0']
+			name = f"{f['base']}_{x0}_{y0}.jpg"
+			for g in w['gts']:
+				rows.append([f['video'], f['frame'], f['split'], x0, y0, g['gt_idx'],
+				             g['cls_name'], round(g['x1'], 1), round(g['y1'], 1),
+				             round(g['x2'], 1), round(g['y2'], 1), 'kept', name])
+			if not w['gts']:
+				rows.append([f['video'], f['frame'], f['split'], x0, y0, -1, 'background',
+				             '', '', '', '', 'bg', name])
+		for d in dropped:
+			rows.append([f['video'], f['frame'], f['split'], '', '', d['gt_idx'], d['cls_name'],
+			             '', '', '', '', 'dropped_edge', ''])
+	if args.dry_run:
+		print(f"dry-run: {len(plan)} frames, windows={totals['target_windows']}+bg{totals['bg_windows']}, "
+		      f"GT {totals['gt_total']} = kept {totals['kept']} + dropped {totals['dropped']}")
+		return 0
+
+	for sub in ('images/train', 'images/val', 'labels/train', 'labels/val'):
+		os.makedirs(os.path.join(out, sub), exist_ok=True)
+	n_img = 0
+	for f, img, wins, dropped, st in plan:
+		for w in wins:
+			x0, y0 = w['x0'], w['y0']
+			name = f"{f['base']}_{x0}_{y0}.jpg"
+			cv2.imwrite(os.path.join(out, 'images', f['split'], name), img[y0:y0 + args.win, x0:x0 + args.win])
+			lf = os.path.join(out, 'labels', f['split'], name[:-4] + '.txt')
+			with open(lf, 'w') as fh:
+				for g in w['gts']:
+					fh.write(to_yolo_line(g, args.win) + '\n')
+			n_img += 1
+	with open(os.path.join(out, 'dataset.yaml'), 'w') as fh:
+		fh.write(f"path: {os.path.abspath(out)}\ntrain: images/train\nval: images/val\nnames:\n")
+		for i, c in enumerate(cls_names):
+			fh.write(f"  {i}: {c}\n")
+	with open(os.path.join(out, 'manifest.csv'), 'w', newline='') as fh:
+		wr = csv.writer(fh)
+		wr.writerow(['video', 'frame', 'split', 'win_x0', 'win_y0', 'gt_idx', 'label',
+		             'x1', 'y1', 'x2', 'y2', 'status', 'file'])
+		wr.writerows(rows)
+
+	# 对账
+	kept_rows = sum(1 for r in rows if r[11] == 'kept')
+	drop_rows = sum(1 for r in rows if r[11] == 'dropped_edge')
+	assert kept_rows == totals['kept'] and drop_rows == totals['dropped'], "manifest 对账失败"
+	label_lines = 0
+	for sp in ('train', 'val'):
+		d = os.path.join(out, 'labels', sp)
+		for fn in os.listdir(d):
+			label_lines += sum(1 for _ in open(os.path.join(d, fn)))
+	assert label_lines == kept_rows, f"labels 行数 {label_lines} != kept {kept_rows}"
+	bad = 0
+	for sp in ('train', 'val'):
+		for fn in os.listdir(os.path.join(out, 'images', sp)):
+			im = cv2.imread(os.path.join(out, 'images', sp, fn))
+			if im is None or im.shape[0] != args.win or im.shape[1] != args.win:
+				bad += 1
+	print(f"frames={totals['frames']} images={n_img} (target {totals['target_windows']} + bg {totals['bg_windows']})")
+	print(f"GT 对账: {totals['gt_total']} = kept {kept_rows} + dropped {drop_rows}  | labels 行数吻合 | 尺寸异常 {bad}")
+	print(f"-> {out}")
+	return 0
+
+
+if __name__ == '__main__':
+	sys.exit(main())
