@@ -324,6 +324,7 @@ try:
 	font_size = float(config['DEFAULT'].get('font_size', '0.5'))
 	frame_skip = int(config['DEFAULT'].get('frame_skip', '0'))
 	write_detected_video = config['DEFAULT'].get('write_detected_video', 'false').strip().lower() == 'true'
+	motion_use_y_plane = config['DEFAULT'].get('motion_use_y_plane', 'false').strip().lower() == 'true'
 
 	process_noise_pos_ratio = float(config['kalman'].get('process_noise_pos_ratio', '0.05'))
 	process_noise_vel_ratio = float(config['kalman'].get('process_noise_vel_ratio', '0.1'))
@@ -729,6 +730,24 @@ def process_video(file):
 			cv2.VideoWriter_fourcc(*'mp4v'), fps, (w, h)
 		)
 
+	# Y-plane fast path (opt-in): ffmpeg streams the decoder's luma plane directly,
+	# skipping the BGR round-trip. Needs no BGR consumer: video output and the static
+	# stream must be off, otherwise it silently degrades to the cv2 path.
+	use_y_plane = motion_use_y_plane and not write_detected_video and primary_static_classes[0] == '0'
+	ysrc = None
+	native_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+	native_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+	if motion_use_y_plane:
+		if use_y_plane:
+			import subprocess
+			ysrc = subprocess.Popen(
+				['ffmpeg', '-v', 'error', '-i', file, '-map', 'v:0',
+				 '-pix_fmt', 'gray', '-f', 'rawvideo', '-'],
+				stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+				bufsize=native_w * native_h)
+		else:
+			print("motion_use_y_plane ignored: requires write_detected_video=false and no static stream")
+
 	detect_task = "obb" if oriented else "detect"
 
 	if primary_static_classes[0] != '0':
@@ -775,14 +794,24 @@ def process_video(file):
 	frame_count = 0
 	
 	while True:
-		ret, raw_frame = cap.read()
-		if not ret: break
+		if use_y_plane:
+			buf = ysrc.stdout.read(native_w * native_h)
+			if len(buf) < native_w * native_h: break
+		else:
+			ret, raw_frame = cap.read()
+			if not ret: break
 		frame_idx += 1
 		if frame_count == 0:
-			if scale_factor != 1.0:
-				raw_frame = cv2.resize(raw_frame, None, fx=scale_factor, fy=scale_factor)
-			gray = cv2.cvtColor(raw_frame, cv2.COLOR_BGR2GRAY)
-			frame = raw_frame.copy()
+			if use_y_plane:
+				gray = np.frombuffer(buf, np.uint8).reshape(native_h, native_w)
+				if scale_factor != 1.0:
+					gray = cv2.resize(gray, (0, 0), fx=scale_factor, fy=scale_factor)
+				frame = np.zeros((*gray.shape, 3), np.uint8)  # overlay canvas, discarded
+			else:
+				if scale_factor != 1.0:
+					raw_frame = cv2.resize(raw_frame, None, fx=scale_factor, fy=scale_factor)
+				gray = cv2.cvtColor(raw_frame, cv2.COLOR_BGR2GRAY)
+				frame = raw_frame.copy()
 			if prev_frames is None:
 				prev_frames = [gray.copy() for _ in range(3)]
 				motion_renderer.step(gray)  # prime EMAs with the same seed
@@ -1133,6 +1162,9 @@ def process_video(file):
 			frame_count = 0
 
 	cap.release()
+	if ysrc is not None:
+		ysrc.stdout.close()
+		ysrc.wait()
 	if writer is not None:
 		writer.release()
 	csv_file.close()
