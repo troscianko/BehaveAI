@@ -333,11 +333,15 @@ if YOLO is not None:
 			model_static = YOLO(primary_static_model_path)
 		except Exception as e:
 			print("Failed to load primary static model:", e)
+	elif primary_static_classes[0] != '0':
+		print(f"WARN: static model not found at {primary_static_model_path} - static suggestion boxes disabled")
 	if os.path.exists(primary_motion_model_path):
 		try:
 			model_motion = YOLO(primary_motion_model_path)
 		except Exception as e:
 			print("Failed to load primary motion model:", e)
+	elif primary_motion_classes[0] != '0':
+		print(f"WARN: motion model not found at {primary_motion_model_path} - motion suggestion boxes disabled")
 
 secondary_static_models = {}
 secondary_motion_models = {}
