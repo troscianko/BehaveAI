@@ -4,6 +4,7 @@ import csv
 import os
 import glob
 from ultralytics import YOLO
+from motion_render import MotionRenderer
 import configparser
 import time
 import shutil
@@ -322,6 +323,9 @@ try:
 	line_thickness = int(config['DEFAULT'].get('line_thickness', '1'))
 	font_size = float(config['DEFAULT'].get('font_size', '0.5'))
 	frame_skip = int(config['DEFAULT'].get('frame_skip', '0'))
+	write_detected_video = config['DEFAULT'].get('write_detected_video', 'false').strip().lower() == 'true'
+	motion_use_y_plane = config['DEFAULT'].get('motion_use_y_plane', 'false').strip().lower() == 'true'
+	hw_decode = config['DEFAULT'].get('hw_decode', 'true').strip().lower() == 'true'
 
 	process_noise_pos_ratio = float(config['kalman'].get('process_noise_pos_ratio', '0.05'))
 	process_noise_vel_ratio = float(config['kalman'].get('process_noise_vel_ratio', '0.1'))
@@ -476,6 +480,7 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 					data=yaml_path,
 					epochs=epochs,
 					imgsz=imgsz,
+					cache='ram',
 					project=project_path,
 					name="train",
 					exist_ok=True,
@@ -508,6 +513,7 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 			data=yaml_path,
 			epochs=epochs,
 			imgsz=imgsz,
+			cache='ram',
 			project=project_path,
 			name="train",
 			exist_ok=True,
@@ -718,10 +724,40 @@ def process_video(file):
 	w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)*scale_factor)
 	h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)*scale_factor)
 	fps = cap.get(cv2.CAP_PROP_FPS)
-	writer = cv2.VideoWriter(
-		os.path.join(output_folder, base + "_detected.mp4"),
-		cv2.VideoWriter_fourcc(*'mp4v'), fps, (w, h)
-	)
+	writer = None
+	if write_detected_video:
+		writer = cv2.VideoWriter(
+			os.path.join(output_folder, base + "_detected.mp4"),
+			cv2.VideoWriter_fourcc(*'mp4v'), fps, (w, h)
+		)
+
+	# Y-plane fast path (opt-in): ffmpeg streams the decoder's luma plane directly,
+	# skipping the BGR round-trip. Needs no BGR consumer: video output and the static
+	# stream must be off, otherwise it silently degrades to the cv2 path.
+	use_y_plane = motion_use_y_plane and not write_detected_video and primary_static_classes[0] == '0'
+	ysrc = None
+	native_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+	native_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+	if motion_use_y_plane:
+		if use_y_plane:
+			import subprocess
+			cmd = ['ffmpeg', '-v', 'error']
+			if hw_decode:
+				probe = subprocess.run(
+					['ffmpeg', '-v', 'error', '-hwaccel', 'cuda', '-c:v', 'h264_cuvid',
+					 '-i', file, '-frames:v', '1', '-f', 'null', '-'],
+					stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+				if probe.returncode == 0:
+					cmd += ['-hwaccel', 'cuda', '-c:v', 'h264_cuvid']
+				else:
+					print("hw_decode: NVDEC probe failed, falling back to software decode")
+			ysrc = subprocess.Popen(
+				cmd + ['-i', file, '-map', 'v:0',
+					   '-pix_fmt', 'gray', '-f', 'rawvideo', '-'],
+				stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+				bufsize=native_w * native_h)
+		else:
+			print("motion_use_y_plane ignored: requires write_detected_video=false and no static stream")
 
 	detect_task = "obb" if oriented else "detect"
 
@@ -743,6 +779,9 @@ def process_video(file):
 							 merge_aware=merge_aware, frames_per_step=frame_skip + 1)
 
 	prev_frames, frame_idx = None, 0
+	motion_renderer = MotionRenderer(strategy, expA, expB, lum_weight, rgb_multipliers,
+	                                 chromatic_tail_only == 'true', motion_threshold,
+	                                 strip_rows=256, parallel=4)
 	csv_file = open(os.path.join(output_folder, base + "_tracking.csv"), 'w', newline='')
 	csv_writer = csv.writer(csv_file)
 	# Updated CSV header with four streams
@@ -766,47 +805,33 @@ def process_video(file):
 	frame_count = 0
 	
 	while True:
-		ret, raw_frame = cap.read()
-		if not ret: break
+		if use_y_plane:
+			buf = ysrc.stdout.read(native_w * native_h)
+			if len(buf) < native_w * native_h: break
+		else:
+			ret, raw_frame = cap.read()
+			if not ret: break
 		frame_idx += 1
 		if frame_count == 0:
-			if scale_factor != 1.0:
-				raw_frame = cv2.resize(raw_frame, None, fx=scale_factor, fy=scale_factor)
-			gray = cv2.cvtColor(raw_frame, cv2.COLOR_BGR2GRAY)
-			frame = raw_frame.copy()
+			if use_y_plane:
+				gray = np.frombuffer(buf, np.uint8).reshape(native_h, native_w)
+				if scale_factor != 1.0:
+					gray = cv2.resize(gray, (0, 0), fx=scale_factor, fy=scale_factor)
+				frame = np.zeros((*gray.shape, 3), np.uint8)  # overlay canvas, discarded
+			else:
+				if scale_factor != 1.0:
+					raw_frame = cv2.resize(raw_frame, None, fx=scale_factor, fy=scale_factor)
+				gray = cv2.cvtColor(raw_frame, cv2.COLOR_BGR2GRAY)
+				frame = raw_frame.copy()
 			if prev_frames is None:
 				prev_frames = [gray.copy() for _ in range(3)]
+				motion_renderer.step(gray)  # prime EMAs with the same seed
 				continue
 			
 			# only process motion information if necessary
 			if primary_motion_classes[0] != '0':
-	
-				diffs = [cv2.absdiff(prev_frames[j], gray) for j in range(3)]
-				
-				if strategy == 'exponential':
-					prev_frames[0] = gray
-					prev_frames[1] = cv2.addWeighted(prev_frames[1], expA, gray, expA2, 0)
-					prev_frames[2] = cv2.addWeighted(prev_frames[2], expB, gray, expB2, 0)
-				elif strategy == 'sequential':
-					prev_frames[2] = prev_frames[1]
-					prev_frames[1] = prev_frames[0]
-					prev_frames[0] = gray
-
-
-				if chromatic_tail_only == 'true':
-					tb = cv2.subtract(diffs[0], diffs[1])	
-					tr = cv2.subtract(diffs[2], diffs[1])
-					tg = cv2.subtract(diffs[1], diffs[0])
-							
-					blue = cv2.addWeighted(gray, lum_weight, tb, rgb_multipliers[2], motion_threshold)
-					green = cv2.addWeighted(gray, lum_weight, tg, rgb_multipliers[1], motion_threshold)
-					red = cv2.addWeighted(gray, lum_weight, tr, rgb_multipliers[0], motion_threshold)
-				else:
-					blue = cv2.addWeighted(gray, lum_weight, diffs[0], rgb_multipliers[2], motion_threshold)
-					green = cv2.addWeighted(gray, lum_weight, diffs[1], rgb_multipliers[1], motion_threshold)
-					red = cv2.addWeighted(gray, lum_weight, diffs[2], rgb_multipliers[0], motion_threshold)
-
-				motion_image = cv2.merge((blue, green, red)).astype(np.uint8)
+				# strip-fused renderer, bitwise-identical to the previous inline chain
+				motion_image = motion_renderer.step(gray)
 	
 			# Collect all primary detections
 			all_detections = []
@@ -1130,7 +1155,8 @@ def process_video(file):
 			cv2.putText(frame, label, (line_thickness*2, label_h + line_thickness*2), 
 					   cv2.FONT_HERSHEY_SIMPLEX, font_size, text_color, line_thickness)
 						   
-			writer.write(frame)
+			if writer is not None:
+				writer.write(frame)
 			
 			if print_tick > progress_update:
 				elapsed = time.time() - start_time
@@ -1147,7 +1173,11 @@ def process_video(file):
 			frame_count = 0
 
 	cap.release()
-	writer.release()
+	if ysrc is not None:
+		ysrc.stdout.close()
+		ysrc.wait()
+	if writer is not None:
+		writer.release()
 	csv_file.close()
 	print(f"Done processing {base} | {current_fps:.1f} FPS")
 

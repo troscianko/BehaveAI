@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""
+Strip-fused pseudo-colour motion renderer (bitwise-identical to the inline
+OpenCV chain in BehaveAI_classify_track.py / BehaveAI_annotation.py).
+
+Why strips: every operator here is pixel-wise, so splitting the frame into
+horizontal bands and running the FULL chain per band changes nothing
+numerically, but the intermediates (diffs, tail buffers, colour planes) stay
+in L2/L3 instead of ~280MB of main-memory traffic per 4K frame.
+
+Usage:
+	python3 motion_render.py --selftest
+	from motion_render import MotionRenderer
+	MotionRenderer(strategy, expA, expB, lum_weight, rgb_multipliers,
+	               chromatic_tail_only, motion_threshold_gamma, strip_rows=256)
+	motion_bgr = r.step(gray)   # gray: uint8 HW frame, stateful EMA inside
+"""
+import argparse
+import concurrent.futures
+import sys
+
+import cv2
+import numpy as np
+
+
+class MotionRenderer:
+	"""Stateful holder of prev_frames[3] (grayscale EMAs), same semantics as the
+	annotation/batch chain. step() must be called once per sampled frame.
+
+	parallel>1 dispatches strip chains to a thread pool with cv2 threads pinned to 1
+	(cv2 releases the GIL). Every pixel still runs through the exact same OpenCV
+	kernels, so output stays bitwise identical to the inline chain."""
+
+	def __init__(self, strategy='exponential', expA=0.7, expB=0.85, lum_weight=0.0,
+	             rgb_multipliers=(6.0, 6.0, 6.0), chromatic_tail_only=True,
+	             motion_threshold_gamma=0.0, strip_rows=256, parallel=0):
+		self.strategy = strategy
+		self.expA = float(expA)
+		self.expB = float(expB)
+		self.expA2 = 1.0 - self.expA
+		self.expB2 = 1.0 - self.expB
+		self.lw = float(lum_weight)
+		self.mul = [float(x) for x in rgb_multipliers]
+		self.tail_only = chromatic_tail_only
+		self.gamma = float(motion_threshold_gamma)
+		self.strip = int(strip_rows)
+		self.parallel = int(parallel)
+		self.pool = None
+		self.prev = None  # list of 3 gray buffers (rows are views; full arrays kept)
+
+	def reset(self):
+		self.prev = None
+
+	def _strip_job(self, gray, out, p0, p1, p2, y):
+		s = slice(y, min(y + self.strip, gray.shape[0]))
+		gr = gray[s]
+		d0 = cv2.absdiff(p0[s], gr)
+		d1 = cv2.absdiff(p1[s], gr)
+		d2 = cv2.absdiff(p2[s], gr)
+		exp = self.strategy == 'exponential'
+		tail = self.tail_only
+		lw, g, m = self.lw, self.gamma, self.mul
+		# sequential rotation must read PRE-update buffers: snapshot before overwriting p0
+		old0, old1 = (None, None) if exp else (p0[s].copy(), p1[s].copy())
+		p0[s] = gr
+		if exp:
+			new1 = cv2.addWeighted(p1[s], self.expA, gr, self.expA2, 0.0)
+			new2 = cv2.addWeighted(p2[s], self.expB, gr, self.expB2, 0.0)
+			p1[s] = new1
+			p2[s] = new2
+		else:
+			p2[s] = old1
+			p1[s] = old0
+		if tail:
+			tb = cv2.subtract(d0, d1)
+			tr = cv2.subtract(d2, d1)
+			tg = cv2.subtract(d1, d0)
+			blue = cv2.addWeighted(gr, lw, tb, m[2], g)
+			green = cv2.addWeighted(gr, lw, tg, m[1], g)
+			red = cv2.addWeighted(gr, lw, tr, m[0], g)
+		else:
+			blue = cv2.addWeighted(gr, lw, d0, m[2], g)
+			green = cv2.addWeighted(gr, lw, d1, m[1], g)
+			red = cv2.addWeighted(gr, lw, d2, m[0], g)
+		cv2.merge((blue, green, red), dst=out[s])
+
+	def step(self, gray):
+		"""gray: uint8 (H,W). Returns motion BGR uint8 (H,W,3)."""
+		H, W = gray.shape
+		if self.prev is None:
+			self.prev = [gray.copy() for _ in range(3)]
+			return np.zeros((H, W, 3), np.uint8)  # matches caller's "first frame" guard
+		out = np.empty((H, W, 3), np.uint8)
+		p0, p1, p2 = self.prev
+		offs = list(range(0, H, self.strip))
+		if self.parallel > 1:
+			prev_threads = cv2.getNumThreads()
+			cv2.setNumThreads(1)
+			if self.pool is None:
+				from concurrent.futures import ThreadPoolExecutor
+				self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=self.parallel)
+			futures = [self.pool.submit(self._strip_job, gray, out, p0, p1, p2, y) for y in offs]
+			for fu in futures:
+				fu.result()
+			cv2.setNumThreads(prev_threads)
+		else:
+			for y in offs:
+				self._strip_job(gray, out, p0, p1, p2, y)
+		return out
+
+
+def _reference(gray_seq, strategy, expA, expB, lum_weight, mul, tail, gamma):
+	"""The original inline chain, kept as the bitwise oracle."""
+	prev = None
+	out = []
+	for gray in gray_seq:
+		if prev is None:
+			prev = [gray.copy() for _ in range(3)]
+			out.append(np.zeros((*gray.shape, 3), np.uint8))
+			continue
+		diffs = [cv2.absdiff(prev[j], gray) for j in range(3)]
+		if strategy == 'exponential':
+			prev[0] = gray
+			prev[1] = cv2.addWeighted(prev[1], expA, gray, 1 - expA, 0)
+			prev[2] = cv2.addWeighted(prev[2], expB, gray, 1 - expB, 0)
+		else:
+			prev[2] = prev[1]
+			prev[1] = prev[0]
+			prev[0] = gray
+		if tail:
+			tb = cv2.subtract(diffs[0], diffs[1])
+			tr = cv2.subtract(diffs[2], diffs[1])
+			tg = cv2.subtract(diffs[1], diffs[0])
+			b = cv2.addWeighted(gray, lum_weight, tb, mul[2], gamma)
+			g2 = cv2.addWeighted(gray, lum_weight, tg, mul[1], gamma)
+			r = cv2.addWeighted(gray, lum_weight, tr, mul[0], gamma)
+		else:
+			b = cv2.addWeighted(gray, lum_weight, diffs[0], mul[2], gamma)
+			g2 = cv2.addWeighted(gray, lum_weight, diffs[1], mul[1], gamma)
+			r = cv2.addWeighted(gray, lum_weight, diffs[2], mul[0], gamma)
+		out.append(cv2.merge((b, g2, r)).astype(np.uint8))
+	return out
+
+
+def _selftest():
+	rng = np.random.default_rng(7)
+	seqs = [
+		# hard fixture: saturated edges + near-zero frames exercise saturation paths
+		[rng.integers(0, 256, (600, 900), np.uint8) for _ in range(6)],
+		[np.clip(rng.normal(30, 60, (300, 400)), 0, 255).astype(np.uint8) for _ in range(5)],
+		[np.full((120, 130), 255, np.uint8), np.zeros((120, 130), np.uint8),
+		 np.full((120, 130), 128, np.uint8), np.full((120, 130), 200, np.uint8)],
+	]
+	params = [
+		dict(strategy='exponential', expA=0.7, expB=0.85, lum_weight=0.0, mul=(6, 6, 6), tail=True, gamma=0.0),
+		dict(strategy='exponential', expA=0.5, expB=0.7, lum_weight=0.5, mul=(4.0, 4.0, 4.0), tail=False, gamma=-10.0),
+		dict(strategy='sequential', expA=0.3, expB=0.9, lum_weight=0.2, mul=(6, 3, 8), tail=True, gamma=-30.0),
+	]
+	for seq in seqs:
+		for p in params:
+			ref = _reference(seq, p['strategy'], p['expA'], p['expB'], p['lum_weight'],
+			                 p['mul'], p['tail'], p['gamma'])
+			r = MotionRenderer(p['strategy'], p['expA'], p['expB'], p['lum_weight'],
+			                   p['mul'], p['tail'], p['gamma'], strip_rows=128)
+			for gray, want in zip(seq, ref):
+				got = r.step(gray)
+				assert np.array_equal(got, want), f"strip fusion not bitwise equal: {p}"
+	print("ok")
+
+
+def _bench(path, n=60, strip=256):
+	cap = cv2.VideoCapture(path)
+	grays = []
+	while len(grays) < n + 1:
+		ret, fr = cap.read()
+		if not ret:
+			break
+		grays.append(cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY))
+	cap.release()
+	r_old = MotionRenderer(strip_rows=10 ** 9)  # 1 giant strip == original pass behaviour
+	r_new = MotionRenderer(strip_rows=strip)
+	import time
+	out_old = [r_old.step(g) for g in grays]
+	out_new = [r_new.step(g) for g in grays]
+	equal = all(np.array_equal(a, b) for a, b in zip(out_old[1:], out_new[1:]))
+	t0 = time.perf_counter(); [r_old.step(g) for g in grays]; t_old = (time.perf_counter() - t0) / (n + 1) * 1000
+	t0 = time.perf_counter(); [r_new.step(g) for g in grays]; t_new = (time.perf_counter() - t0) / (n + 1) * 1000
+	print(f"{grays[0].shape[1]}x{grays[0].shape[0]} n={n} bitwise_equal={equal}")
+	print(f"full-frame passes: {t_old:.1f} ms/frame | strips({strip}): {t_new:.1f} ms/frame -> {t_old/t_new:.2f}x")
+
+
+if __name__ == '__main__':
+	ap = argparse.ArgumentParser()
+	ap.add_argument('--selftest', action='store_true')
+	ap.add_argument('--bench', help='real video path for timing/A-B')
+	ap.add_argument('--strip', type=int, default=256)
+	args = ap.parse_args()
+	if args.selftest:
+		sys.exit(_selftest())
+	if args.bench:
+		sys.exit(_bench(args.bench, strip=args.strip))
+	ap.error('need --selftest or --bench')
