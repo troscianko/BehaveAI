@@ -18,6 +18,7 @@ import argparse
 import csv
 import os
 import sys
+import time
 from collections import defaultdict
 
 import cv2
@@ -113,6 +114,14 @@ def main():
 
 	out_dir = os.path.join(args.data, 'review')
 	os.makedirs(out_dir, exist_ok=True)
+	# 每次先清旧页：移入 review/_prev/<ts>/，防查看器翻页时新旧页混看（p29 实锤）
+	old = [f for f in os.listdir(out_dir) if f.startswith('qc_') and f.endswith('.jpg')]
+	if old:
+		prev = os.path.join(out_dir, '_prev', time.strftime('%Y%m%d-%H%M%S'))
+		os.makedirs(prev, exist_ok=True)
+		for f in old:
+			os.replace(os.path.join(out_dir, f), os.path.join(prev, f))
+		print(f"旧页清出 {len(old)} 张 -> {prev}")
 	groups = defaultdict(list)
 	for (sp, fn), w in sorted(wins.items(), key=lambda kv: (kv[1]['video'], int(kv[1]['frame']))):
 		g = 'bg' if w['status'] == 'bg' else 'target:' + w['boxes'][0][0] if w['boxes'] else 'bg'
