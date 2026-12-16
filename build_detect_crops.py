@@ -262,6 +262,20 @@ def main():
 		             'x1', 'y1', 'x2', 'y2', 'status', 'file'])
 		wr.writerows(rows)
 
+	# 陈旧件清扫：本轮 manifest 之外的 (jpg,txt) 对移入 _stale/<ts>/（防纯度除名后孤儿窗继续进训练）
+	import time as _t
+	live = {r[12][:-4] for r in rows if r[12]}
+	stale_dir = os.path.join(out, '_stale', _t.strftime('%Y%m%d-%H%M%S'))
+	n_stale = 0
+	for sp in ('train', 'val'):
+		for sub in ('images', 'labels'):
+			d = os.path.join(out, sub, sp)
+			for fn in sorted(os.listdir(d)):
+				if os.path.splitext(fn)[0] not in live:
+					os.makedirs(os.path.join(stale_dir, sub, sp), exist_ok=True)
+					os.replace(os.path.join(d, fn), os.path.join(stale_dir, sub, sp, fn))
+					n_stale += 1
+
 	# 对账
 	kept_rows = sum(1 for r in rows if r[11] == 'kept')
 	drop_rows = sum(1 for r in rows if r[11] == 'dropped_edge')
