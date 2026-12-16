@@ -136,8 +136,10 @@ def main():
 					outp = []
 					for o in _m.predict(crops_, imgsz=640, conf=args.conf, verbose=False):
 						per = []
-						for b, c in zip(o.boxes.xyxy.cpu().numpy().tolist(), o.boxes.cls.cpu().numpy().tolist()):
-							per.append((cfg['motion_classes'][int(c)], 1.0, *b))
+						for b, cf, c in zip(o.boxes.xyxy.cpu().numpy().tolist(),
+						                    o.boxes.conf.cpu().numpy().tolist(),
+						                    o.boxes.cls.cpu().numpy().tolist()):
+							per.append((cfg['motion_classes'][int(c)], float(cf), *b))
 						outp.append(per)
 					return outp
 				sug = anno_suggest.crop_detect_suggestions(img, cb, conf_min=args.conf, nms_iou=0.5)

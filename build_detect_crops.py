@@ -70,20 +70,33 @@ def windows_for_frame(gts, props, W, H, win=640, merge_dist=320.0, edge_cut=0.2,
 		if kept:
 			windows.append({'x0': x0, 'y0': y0, 'gts': kept})
 
-	# background windows: unmatched proposals, deterministic subsample
+	# background windows: unmatched proposals; purity gate (P=0: any GT pixel in
+	# the window disqualifies) + same-origin dedup, THEN deterministic subsample
 	bg_props = [p for i, p in enumerate(props)
 	            if not any((g['x1'] - cd.MATCH_PAD) <= p['cx'] <= (g['x2'] + cd.MATCH_PAD)
 	                       and (g['y1'] - cd.MATCH_PAD) <= p['cy'] <= (g['y2'] + cd.MATCH_PAD)
 	                       for g in gts)]
-	cap = max(0, int(round(bg_factor * len(windows))))
-	if len(bg_props) > cap:
-		bg_props = sorted(random.Random(42).sample(bg_props, cap), key=lambda p: -p['area'])
+	clean, seen_origins, bg_tainted, bg_dup = [], set(), 0, 0
 	for p in bg_props:
 		x0, y0 = cd.crop_topleft(p['cx'], p['cy'], W, H, size=win)
+		if any(max(0, min(x0 + win, g['x2']) - max(x0, g['x1']))
+		       * max(0, min(y0 + win, g['y2']) - max(y0, g['y1'])) > 0 for g in gts):
+			bg_tainted += 1
+			continue
+		if (x0, y0) in seen_origins:
+			bg_dup += 1
+			continue
+		seen_origins.add((x0, y0))
+		clean.append((p, x0, y0))
+	cap = max(0, int(round(bg_factor * len(windows))))
+	if len(clean) > cap:
+		clean = sorted(random.Random(42).sample(clean, cap), key=lambda t: -t[0]['area'])
+	for p, x0, y0 in clean:
 		windows.append({'x0': x0, 'y0': y0, 'gts': []})
 	stats = {'gt_total': len(gts), 'kept': sum(len(w['gts']) for w in windows),
 	         'dropped': len(dropped), 'target_windows': len([w for w in windows if w['gts']]),
-	         'bg_windows': len([w for w in windows if not w['gts']])}
+	         'bg_windows': len([w for w in windows if not w['gts']]),
+	         'bg_tainted': bg_tainted, 'bg_dup': bg_dup}
 	return windows, dropped, stats
 
 
@@ -116,16 +129,43 @@ def _selftest():
 	assert w01['x0'] == 0 and w01['y0'] == 0, w01  # crop_topleft(clamp 0)
 	g0 = [g for g in w01['gts'] if g['gt_idx'] == 0][0]
 	assert (g0['x1'], g0['y1'], g0['x2'], g0['y2']) == (200, 200, 240, 230), g0
-	# 背景：提议#1(500,500) 与 #2(800,100) 不命中任何 GT(±8px pad 判定)；cap=1.0*2 目标窗 -> 保 2 个
+	# 背景：提议#1(500,500) 窗(180,180,820,820) 罩住 G0；#2(800,100) 窗(360,0,1000,640) 罩住 G2 ——
+	# 纯度门（P=0）下双双除名（2026-12-16 语义变更，旧期望 bg=2 作废）。
 	bg_wins = [w for w in wins if not w['gts']]
-	assert st['bg_windows'] == 2, (st, bg_wins)
+	assert st['bg_windows'] == 0 and st['bg_tainted'] == 2, (st, bg_wins)
 	# 对账恒等式
 	assert st['gt_total'] == st['kept'] + st['dropped']
-	# bg_factor=0.5 -> cap=1
+	# bg_factor=0.5：无净余 bg 供给，仍为 0
 	wins2, _d, st2 = windows_for_frame(gts, props, W, H, win=640, merge_dist=320.0,
 	                                   edge_cut=0.2, bg_factor=0.5)
-	assert st2['bg_windows'] == 1, st2
+	assert st2['bg_windows'] == 0, st2
+	_selftest_purity()
 	print("ok")
+
+
+def _selftest_purity():
+	# bg 窗纯度门（A 方案 P=0）：窗与任意 GT 交集 >0 像素即除名；同原点重复提议去重。
+	W = H = 1000
+	gts = [{'cls': 1, 'cls_name': 'bird', 'x1': 100, 'y1': 100, 'x2': 140, 'y2': 140}]
+	props = [
+		{'cx': 120, 'cy': 120, 'area': 400, 'x': 110, 'y': 110, 'w': 20, 'h': 20},   # hit gA -> target
+		{'cx': 600, 'cy': 600, 'area': 400, 'x': 590, 'y': 590, 'w': 20, 'h': 20},   # bg origin(500,500) clean
+		{'cx': 300, 'cy': 150, 'area': 400, 'x': 290, 'y': 140, 'w': 20, 'h': 20},   # bg origin(200,50) clean
+		{'cx': 200, 'cy': 200, 'area': 400, 'x': 190, 'y': 190, 'w': 20, 'h': 20},   # bg origin(100,100) 完整罩住 gA -> 除名
+		{'cx': 950, 'cy': 950, 'area': 400, 'x': 940, 'y': 940, 'w': 20, 'h': 20},   # bg origin(800,800) clamp 后 clean
+		{'cx': 960, 'cy': 960, 'area': 400, 'x': 950, 'y': 950, 'w': 20, 'h': 20},   # 同原点(800,800) -> 去重
+	]
+	wins, _dr, st = windows_for_frame(gts, props, W, H, win=200, merge_dist=320.0,
+	                                  edge_cut=0.2, bg_factor=2.0)
+	bgs = [w for w in wins if not w['gts']]
+	assert st.get('bg_tainted') == 1, st
+	assert st.get('bg_dup') == 1, st
+	assert all((w['x0'], w['y0']) != (100, 100) for w in bgs), bgs  # 罩住 GT 的窗绝不以 bg 身份出现
+	for w in bgs:  # 程序化纯度断言：任意 bg 窗与 gA 交集为 0
+		ix = max(0, min(w['x0'] + 200, 140) - max(w['x0'], 100))
+		iy = max(0, min(w['y0'] + 200, 140) - max(w['y0'], 100))
+		assert ix * iy == 0, w
+	assert st['bg_windows'] == len(bgs) <= 3, st
 
 
 def to_yolo_line(g, win):
@@ -159,7 +199,7 @@ def main():
 	cls_names = cfg['motion_classes']
 
 	rows, totals = [], {'frames': 0, 'gt_total': 0, 'kept': 0, 'dropped': 0,
-	                    'target_windows': 0, 'bg_windows': 0}
+	                    'target_windows': 0, 'bg_windows': 0, 'bg_tainted': 0, 'bg_dup': 0}
 	plan = []  # (frame, windows, dropped) 先算后写，dry-run 只看账
 	for f in assigned:
 		mj = os.path.join(cfg['project_dir'], 'annot_motion', 'images', 'train', f['base'] + '.jpg')
@@ -175,7 +215,7 @@ def main():
 		                                      args.merge_dist, args.edge_cut, args.bg_factor)
 		plan.append((f, img, wins, dropped, st))
 		totals['frames'] += 1
-		for k in ('gt_total', 'kept', 'dropped', 'target_windows', 'bg_windows'):
+		for k in ('gt_total', 'kept', 'dropped', 'target_windows', 'bg_windows', 'bg_tainted', 'bg_dup'):
 			totals[k] += st[k]
 
 	print(f"project: {cfg['project_dir']}  win={args.win} bg_factor={args.bg_factor} "
@@ -238,7 +278,8 @@ def main():
 			im = cv2.imread(os.path.join(out, 'images', sp, fn))
 			if im is None or im.shape[0] != args.win or im.shape[1] != args.win:
 				bad += 1
-	print(f"frames={totals['frames']} images={n_img} (target {totals['target_windows']} + bg {totals['bg_windows']})")
+	print(f"frames={totals['frames']} images={n_img} (target {totals['target_windows']} + bg {totals['bg_windows']}) "
+	      f"| bg 纯度除名 {totals['bg_tainted']} / 同原点去重 {totals['bg_dup']}")
 	print(f"GT 对账: {totals['gt_total']} = kept {kept_rows} + dropped {drop_rows}  | labels 行数吻合 | 尺寸异常 {bad}")
 	print(f"-> {out}")
 	return 0
