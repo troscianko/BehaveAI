@@ -8,7 +8,7 @@ frame and the motion image, for a drone/bird/background cls model.
 
 Usage:
 	python crop_dataset.py --ini path/to/project/BehaveAI_settings.ini [--out DIR]
-	                       [--hot-thresh 30] [--min-area 8]
+	                       [--hot-thresh 60] [--min-area 12]
 	                       [--limit-frames N] [--dry-run]
 
 See docs/plans/2026-12-14-224-crop-pipeline-plan.md
@@ -22,7 +22,7 @@ import sys
 
 import cv2
 
-from proposal import hot_proposals
+from proposal import hot_proposals, HOT_THRESH, MIN_AREA
 
 CROP = 224
 MATCH_PAD = 8  # px expansion of GT box for the "proposal center inside" test
@@ -351,8 +351,8 @@ def main():
 	ap = argparse.ArgumentParser(description='BehaveAI 224-crop dataset builder')
 	ap.add_argument('--ini', default=None, help='path to project BehaveAI_settings.ini')
 	ap.add_argument('--out', default=None, help='output dir (default: <project>/crops_224)')
-	ap.add_argument("--hot-thresh", type=int, default=60)
-	ap.add_argument("--min-area", type=int, default=50)
+	ap.add_argument("--hot-thresh", type=int, default=HOT_THRESH)
+	ap.add_argument("--min-area", type=int, default=MIN_AREA)
 	ap.add_argument('--limit-frames', type=int, default=0, help='max frames with GT to process (0=all)')
 	ap.add_argument('--dry-run', action='store_true', help='print plan, write nothing')
 	ap.add_argument('--stats', type=int, default=0, help='run proposal+matching stats on N frames, no crops')

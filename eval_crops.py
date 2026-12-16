@@ -26,7 +26,7 @@ import cv2
 import numpy as np
 
 import crop_dataset as cd
-from proposal import hot_proposals
+from proposal import hot_proposals, HOT_THRESH, MIN_AREA
 
 CLASSES = ['drone', 'bird', 'background']
 IOU_GATE = 0.5
@@ -111,7 +111,7 @@ def baseline_640(cfg, crops, conf_th):
             details.append({'base': base, 'kind': 'gt', 'cls': g['cls_name'],
                             'det_iou': round(best[0], 3), 'det_cls': best[1], 'correct': ok})
         # background side: same proposal generator, GT set of the frame for the hit test
-        props = hot_proposals(img, 60, 50)
+        props = hot_proposals(img, HOT_THRESH, MIN_AREA)
         recs, _ = cd.match_proposals_to_gt(props, gts)
         for r in recs:
             if r['status'] != 'background':

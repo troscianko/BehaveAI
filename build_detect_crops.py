@@ -27,7 +27,7 @@ import sys
 import cv2
 
 import crop_dataset as cd
-from proposal import hot_proposals
+from proposal import hot_proposals, HOT_THRESH, MIN_AREA
 
 
 def windows_for_frame(gts, props, W, H, win=640, merge_dist=320.0, edge_cut=0.2, bg_factor=1.0):
@@ -266,7 +266,7 @@ def main():
 			continue
 		W, H = img.shape[1], img.shape[0]
 		gts = cd.load_frame_gt(f['label_path'], cls_names, W, H) if f['n_gt'] else []
-		props = hot_proposals(img, 60, 50)
+		props = hot_proposals(img, HOT_THRESH, MIN_AREA)
 		wins, dropped, st = windows_for_frame(gts, props, W, H, args.win,
 		                                      args.merge_dist, args.edge_cut, args.bg_factor)
 		plan.append((f, img, wins, dropped, st))

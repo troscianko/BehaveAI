@@ -29,7 +29,7 @@ import cv2
 import numpy as np
 
 import crop_dataset as cd
-from proposal import hot_proposals
+from proposal import hot_proposals, HOT_THRESH, MIN_AREA
 import anno_suggest
 
 IOU_GATE = 0.5
@@ -55,7 +55,7 @@ def flush_edge(box, origin, win=640, tol=2.0):
 def candidates_and_kept(img, model, cfg, conf_gate, win=640):
 	"""One predict pass at CONF_PRED; kept reproduces the eval crop arm EXACTLY
 	(int remap + conf filter + nms_global, real conf — post b86f314+ eval fix)."""
-	props = hot_proposals(img, 60, 50)
+	props = hot_proposals(img, HOT_THRESH, MIN_AREA)
 	origins = anno_suggest.cluster_windows(props, img.shape[1], img.shape[0], win=win)
 	if not origins:
 		return [], [], []

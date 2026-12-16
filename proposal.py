@@ -7,7 +7,7 @@ dilation to stitch trail fragments of the same object) -> proposal boxes.
 
 Usage:
 	python proposal.py --selftest
-	python proposal.py --image X.jpg --out preview.jpg [--hot-thresh 30] [--min-area 8]
+	python proposal.py --image X.jpg --out preview.jpg [--hot-thresh 60] [--min-area 12]
 """
 import argparse
 import sys
@@ -17,8 +17,13 @@ import numpy as np
 
 MERGE_KERNEL = 9  # px, closes trail fragments into one component
 
+# 生产门限单一真相源：推理（anno_suggest）与建库（build_detect_crops / crop_dataset）
+# 必须取同一对值，否则推理会见到训练没采过的窗。
+HOT_THRESH = 60  # 逐像素 max(R,G,B) 门限
+MIN_AREA = 12    # 连通域最小原始热像素数；50 会把碎成 <50px 多块的目标整帧滤空
 
-def hot_proposals(motion_bgr, thresh=30, min_area=8):
+
+def hot_proposals(motion_bgr, thresh=HOT_THRESH, min_area=MIN_AREA):
 	"""Return list of dicts {x,y,w,h,cx,cy,area}, largest-first-ish (component order)."""
 	# 逐平面 maximum 比 ndarray.max(axis=2) 快一个量级（4K 实测 12ms vs 165ms）：
 	# 后者是沿末轴的跨步 reduce，单线程且访存不连续。结果逐像素相同。
@@ -76,6 +81,31 @@ def _selftest():
 	# empty image
 	assert hot_proposals(np.zeros((64, 64, 3), np.uint8)) == []
 
+	# 碎片响应：目标运动响应被拆成 40/29/17/5 四块（实测 bird_20261206160457868_0103_342
+	# 就是这个形态）。块间留 >MERGE_KERNEL 的间隔，膨胀不会把它们连成一个域。
+	# 面积门 50 时最大的一块也不过关 => 整帧零提议 => 模型根本没跑。
+	frag = np.zeros((1280, 1280, 3), np.uint8)
+	frag[600:605, 600:608] = (0, 0, 255)   # 40 px
+	frag[620:621, 600:629] = (0, 0, 255)   # 29 px
+	frag[640:641, 600:617] = (0, 0, 255)   # 17 px
+	frag[660:661, 600:605] = (0, 0, 255)   # 5 px
+	tx, ty = 614, 630
+	assert hot_proposals(frag, 60, 50) == [], '旧面积门本应把四块全滤掉'
+	props = hot_proposals(frag, HOT_THRESH, MIN_AREA)
+	assert len(props) >= 1, f'新面积门应放行碎片块，实得 {len(props)}'
+	from anno_suggest import cluster_windows
+	origins = cluster_windows(props, 1280, 1280, win=640, merge_dist=320.0)
+	assert any(x <= tx < x + 640 and y <= ty < y + 640 for x, y in origins), \
+		f'聚类窗未覆盖目标中心 {(tx, ty)}: {origins}'
+	# 生产入口的默认门限必须与常量同源，否则推理与建库口径会分家
+	import inspect
+	import anno_suggest
+	for fn, keys in ((hot_proposals, ('thresh', 'min_area')),
+	                 (anno_suggest.crop_detect_suggestions, ('hot_thresh', 'min_area'))):
+		sig = inspect.signature(fn).parameters
+		assert sig[keys[0]].default == HOT_THRESH, (fn.__name__, keys[0])
+		assert sig[keys[1]].default == MIN_AREA, (fn.__name__, keys[1])
+
 	# 等价门：与"逐连通域扫全帧"的参考实现逐字段（含浮点 cx/cy）一致。
 	# 快路径按 ROI 取像素 + 用膨胀域面积预筛，两者都不许改变输出。
 	def _reference(img, thresh, min_area):
@@ -121,8 +151,8 @@ def main():
 	ap.add_argument('--selftest', action='store_true')
 	ap.add_argument('--image', help='motion jpg to demo on')
 	ap.add_argument('--out', default=None, help='preview output jpg (numbered proposals)')
-	ap.add_argument("--hot-thresh", type=int, default=60)
-	ap.add_argument("--min-area", type=int, default=50)
+	ap.add_argument("--hot-thresh", type=int, default=HOT_THRESH)
+	ap.add_argument("--min-area", type=int, default=MIN_AREA)
 	args = ap.parse_args()
 
 	if args.selftest:

@@ -24,7 +24,7 @@ import cv2
 import numpy as np
 
 import crop_dataset as cd
-from proposal import hot_proposals
+from proposal import hot_proposals, HOT_THRESH, MIN_AREA
 import anno_suggest
 
 IOU_GATE = 0.5
@@ -43,7 +43,7 @@ def gt_rows(cfg, val_bases):
 			continue
 		W, H = img.shape[1], img.shape[0]
 		gts = cd.load_frame_gt(fr['label_path'], cfg['motion_classes'], W, H) if fr['n_gt'] else []
-		props = hot_proposals(img, 60, 50)
+		props = hot_proposals(img, HOT_THRESH, MIN_AREA)
 		rows.append({'base': b, 'img': mj, 'gts': gts, 'props': props})
 	return rows
 

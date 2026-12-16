@@ -12,7 +12,7 @@ Usage: python3 anno_suggest.py --selftest
 import argparse
 import sys
 
-from proposal import hot_proposals
+from proposal import hot_proposals, HOT_THRESH, MIN_AREA
 
 import cv2
 import numpy as np
@@ -59,7 +59,7 @@ def nms_global(boxes, iou_thr):
 	return kept
 
 
-def crop_detect_suggestions(motion_bgr, detect_predict_cb, hot_thresh=60, min_area=50,
+def crop_detect_suggestions(motion_bgr, detect_predict_cb, hot_thresh=HOT_THRESH, min_area=MIN_AREA,
                             win=640, merge_dist=320.0, nms_iou=0.5, conf_min=0.5):
 	H, W = motion_bgr.shape[:2]
 	props = hot_proposals(motion_bgr, hot_thresh, min_area)
@@ -124,8 +124,8 @@ def _selftest():
 	frame[100:140, 200:250] = (0, 200, 0)   # 提议A头
 	frame[100:140, 400:450] = (0, 200, 0)   # 提议B: 距A中心200px -> 与A共窗 (merge_dist 320)
 	frame[800:830, 800:840] = (200, 0, 0)   # 提议C: 独立窗
-	from proposal import hot_proposals
-	props = hot_proposals(frame, 60, 50)
+	from proposal import hot_proposals, HOT_THRESH, MIN_AREA
+	props = hot_proposals(frame, HOT_THRESH, MIN_AREA)
 	assert len(props) == 3, props
 	origins = cluster_windows(props, 900, 900, win=640, merge_dist=320.0)
 	assert len(origins) == 2, origins  # A/B 共窗 + C 独立窗
@@ -135,7 +135,7 @@ def _selftest():
 		assert all(c.shape == (640, 640, 3) for c in crops), [c.shape for c in crops]
 		return ([('drone', 0.9, 10, 10, 60, 45), ('drone', 0.8, 15, 12, 62, 47)],   # 同目标重叠框对
 		        [('bird', 0.3, 0, 0, 20, 30)])                                       # 低置信
-	boxes = crop_detect_suggestions(frame, cb, hot_thresh=60, min_area=50,
+	boxes = crop_detect_suggestions(frame, cb, hot_thresh=HOT_THRESH, min_area=MIN_AREA,
 	                                win=640, merge_dist=320.0, nms_iou=0.5, conf_min=0.5)
 	assert len(boxes) == 1, boxes
 	conf, cls, x1, y1, x2, y2 = boxes[0]
