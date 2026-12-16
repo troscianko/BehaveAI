@@ -14,6 +14,7 @@ import subprocess
 # ~ import config_watcher
 import sys
 import box_geometry as bg
+import video_alias
 from kalman_tracker import KalmanTracker
 
 
@@ -291,6 +292,7 @@ try:
 	primary_static_yaml_path = 'static_annotations.yaml'
 
 	# 视频改名后按 ini 别名映射回旧 GT 前缀，与 Annotate 同口径
+	video_aliases = video_alias.parse_aliases(config['DEFAULT'].get('video_label_aliases', ''))
 	
 	primary_motion_project_path = 'model_primary_motion'
 	primary_motion_model_path = os.path.join('model_primary_motion', "train", "weights", "best.pt")
@@ -738,7 +740,7 @@ iou = bg.iou  # shared axis-aligned overlap-proportion helper (box_geometry.py)
 # --- MAIN PROCESSING -----------------------------------------------------
 def process_video(file):
 	os.makedirs(output_folder, exist_ok=True)
-	base = os.path.splitext(os.path.basename(file))[0]
+	base = video_alias.resolve_video_label(os.path.splitext(os.path.basename(file))[0], video_aliases)
 	cap = cv2.VideoCapture(file)
 	total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 	if not cap.isOpened(): return

@@ -17,6 +17,7 @@ from PIL import Image, ImageTk
 from index_annotations import AnnotationIndex
 import box_geometry as bg
 import anno_suggest
+import video_alias
 
 
 # Try to import YOLO
@@ -316,6 +317,22 @@ fr = None
 motion_image = None
 
 video_label = os.path.splitext(os.path.basename(video_path))[0]
+# 视频被重命名后，靠 ini 别名映射回旧 GT 前缀；读写都用映射后的名字，
+# 否则已标帧显示为空、会重标出同一物理帧的第二套 GT。
+video_aliases = video_alias.parse_aliases(config['DEFAULT'].get('video_label_aliases', ''))
+if video_aliases:
+	_known = set()
+	for _d in (motion_train_labels_dir, motion_val_labels_dir):
+		_p = os.path.join(project_dir, _d)
+		if os.path.isdir(_p):
+			_known |= {fn[:-4].rsplit('_', 1)[0] for fn in os.listdir(_p) if fn.endswith('.txt')}
+	_missing = video_alias.unmatched_targets(video_aliases, _known)
+	if _missing:
+		print(f'WARN: 别名目标在 GT 里没有任何帧（多半是笔误）: {_missing}')
+	_resolved = video_alias.resolve_video_label(video_label, video_aliases)
+	if _resolved != video_label:
+		print(f'video_label 别名生效: {video_label} -> {_resolved}')
+	video_label = _resolved
 
 bottom_bar_height = int(20 + font_size * 20)
 grey_mode = False
