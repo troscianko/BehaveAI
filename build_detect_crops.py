@@ -49,26 +49,52 @@ def windows_for_frame(gts, props, W, H, win=640, merge_dist=320.0, edge_cut=0.2,
 		else:
 			host['gts'].append(gi)
 
-	windows, dropped = [], []
+	def _fit(gi, x0, y0):
+		"""框映射进窗后的 kept 记录；装不下 (1-edge_cut) 返回 None。"""
+		g = gts[gi]
+		bx1, by1 = g['x1'] - x0, g['y1'] - y0
+		bx2, by2 = g['x2'] - x0, g['y2'] - y0
+		ix1, iy1 = max(bx1, 0), max(by1, 0)
+		ix2, iy2 = min(bx2, win), min(by2, win)
+		area = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+		in_area = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+		if area <= 0 or in_area / area < (1.0 - edge_cut):
+			return None
+		return {'cls': g['cls'], 'cls_name': g['cls_name'],
+		        'x1': ix1, 'y1': iy1, 'x2': ix2, 'y2': iy2, 'gt_idx': gi}
+
+	windows = []
 	for wd in merged:
 		x0, y0 = cd.crop_topleft(wd['cx'], wd['cy'], W, H, size=win)
-		kept = []
-		for gi in wd['gts']:
-			g = gts[gi]
-			bx1, by1 = g['x1'] - x0, g['y1'] - y0
-			bx2, by2 = g['x2'] - x0, g['y2'] - y0
-			ix1, iy1 = max(bx1, 0), max(by1, 0)
-			ix2, iy2 = min(bx2, win), min(by2, win)
-			area = max(0.0, (bx2 - bx1)) * max(0.0, (by2 - by1))
-			in_area = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
-			if area <= 0 or in_area / area < (1.0 - edge_cut):
-				dropped.append({'gt_idx': gi, 'cls_name': g['cls_name'],
-				                'out_frac': 1.0 - (in_area / area if area else 0.0)})
-				continue
-			kept.append({'cls': g['cls'], 'cls_name': g['cls_name'],
-			             'x1': ix1, 'y1': iy1, 'x2': ix2, 'y2': iy2, 'gt_idx': gi})
+		kept = [k for k in (_fit(gi, x0, y0) for gi in wd['gts']) if k]
 		if kept:
 			windows.append({'x0': x0, 'y0': y0, 'gts': kept})
+
+	# 第二遍：窗几何由宿主聚类定死，但 640 窗的实际覆盖远大于 merge_dist 的中心距判据。
+	# 凡装得下的框都必须标进该窗，否则邻窗把真目标当背景教（与复核器 _append_box 同规则）。
+	for w in windows:
+		have = {k['gt_idx'] for k in w['gts']}
+		for gi in range(len(gts)):
+			if gi not in have:
+				k = _fit(gi, w['x0'], w['y0'])
+				if k:
+					w['gts'].append(k)
+		w['gts'].sort(key=lambda k: k['gt_idx'])
+
+	# dropped 只认"所有窗都装不下"；宿主贴边被裁但邻窗装得下的框不算丢。
+	labeled = {k['gt_idx'] for w in windows for k in w['gts']}
+	dropped = []
+	for gi, g in enumerate(gts):
+		if gi in labeled:
+			continue
+		area = max(0.0, g['x2'] - g['x1']) * max(0.0, g['y2'] - g['y1'])
+		best = 0.0
+		for w in windows:   # 只看已生成的窗：未生成的原点装得下也没用
+			ix = max(0.0, min(w['x0'] + win, g['x2']) - max(w['x0'], g['x1']))
+			iy = max(0.0, min(w['y0'] + win, g['y2']) - max(w['y0'], g['y1']))
+			if area > 0:
+				best = max(best, ix * iy / area)
+		dropped.append({'gt_idx': gi, 'cls_name': g['cls_name'], 'out_frac': 1.0 - best})
 
 	# background windows: unmatched proposals; purity gate (P=0: any GT pixel in
 	# the window disqualifies) + same-origin dedup, THEN deterministic subsample
@@ -94,6 +120,7 @@ def windows_for_frame(gts, props, W, H, win=640, merge_dist=320.0, edge_cut=0.2,
 	for p, x0, y0 in clean:
 		windows.append({'x0': x0, 'y0': y0, 'gts': []})
 	stats = {'gt_total': len(gts), 'kept': sum(len(w['gts']) for w in windows),
+	         'kept_unique': len({k['gt_idx'] for w in windows for k in w['gts']}),
 	         'dropped': len(dropped), 'target_windows': len([w for w in windows if w['gts']]),
 	         'bg_windows': len([w for w in windows if not w['gts']]),
 	         'bg_tainted': bg_tainted, 'bg_dup': bg_dup}
@@ -134,14 +161,66 @@ def _selftest():
 	bg_wins = [w for w in wins if not w['gts']]
 	assert st['bg_windows'] == 0 and st['bg_tainted'] == 2, (st, bg_wins)
 	# 对账恒等式
-	assert st['gt_total'] == st['kept'] + st['dropped']
+	# 多窗标注后 kept 总行数可 > GT 行数，恒等式按 (帧,gt_idx) 去重后才成立
+	assert st['gt_total'] == st['kept_unique'] + st['dropped'], st
+	assert st['kept'] >= st['kept_unique'], st
 	# bg_factor=0.5：无净余 bg 供给，仍为 0
 	wins2, _d, st2 = windows_for_frame(gts, props, W, H, win=640, merge_dist=320.0,
 	                                   edge_cut=0.2, bg_factor=0.5)
 	assert st2['bg_windows'] == 0, st2
+	_selftest_multiwin()
 	_selftest_purity()
 	_selftest_stale()
 	print("ok")
+
+
+def _selftest_multiwin():
+	"""T-A 复刻必现帧 bird_0105_291：3 框全部 100% 落在两扇窗内，每窗都该标满 3 个。
+	旧实现按中心距贪心聚类，每框只归一个宿主窗 ⇒ 邻窗里的真目标未标注，
+	那扇窗在教模型"这里是背景"；复核器补的框也会在下一次重建后从该窗消失。"""
+	W = H = 2000
+	gts = [
+		{'cls': 1, 'cls_name': 'bird',  'x1': 960, 'y1': 880, 'x2': 1040, 'y2': 920},   # 中心(1000,900) 宿主A
+		{'cls': 1, 'cls_name': 'bird',  'x1': 790, 'y1': 1130, 'x2': 870, 'y2': 1170},  # 中心(830,1150) 距A 302<320 并入
+		{'cls': 0, 'cls_name': 'drone', 'x1': 760, 'y1': 1160, 'x2': 840, 'y2': 1200},  # 中心(800,1180) 距A 344>320 宿主B
+	]
+	wins, dropped, st = windows_for_frame(gts, [], W, H, win=640, merge_dist=320.0,
+	                                      edge_cut=0.2, bg_factor=1.0)
+	tw = [w for w in wins if w['gts']]
+	assert len(tw) == 2, tw
+	assert {(w['x0'], w['y0']) for w in tw} == {(680, 580), (480, 860)}, tw
+	for w in tw:
+		got = sorted(g['gt_idx'] for g in w['gts'])
+		assert got == [0, 1, 2], \
+			f'窗({w["x0"]},{w["y0"]}) 只标了 {got}，但三框都 100% 落在该窗内'
+	assert dropped == [] and st['dropped'] == 0, (dropped, st)
+	assert st['kept'] == 6 and st['kept_unique'] == 3, st   # 3 框 × 2 窗
+
+	# T-B 宿主窗把框裁到 <80%，但邻窗装得下 -> 记 kept 不记 dropped。
+	# 旧实现只看宿主窗，这类框被误判为丢弃。
+	WB = HB = 1200
+	gb = [
+		{'cls': 0, 'cls_name': 'drone', 'x1': 380, 'y1': 380, 'x2': 420, 'y2': 420},   # 中心(400,400) 宿主A 窗(80,80)
+		{'cls': 1, 'cls_name': 'bird',  'x1': 520, 'y1': 520, 'x2': 800, 'y2': 620},   # 中心(660,570) 距A 311<320 并入A
+		{'cls': 0, 'cls_name': 'drone', 'x1': 740, 'y1': 580, 'x2': 780, 'y2': 620},   # 中心(760,600) 距A 412>320 宿主C 窗(440,280)
+	]
+	wb, db, sb = windows_for_frame(gb, [], WB, HB, win=640, merge_dist=320.0,
+	                               edge_cut=0.2, bg_factor=1.0)
+	# gb[1] 在宿主窗(80,80)-(720,720) 内只占 (720-520)/280 = 71.4% <80%，
+	# 但在窗(440,280)-(1080,920) 内 100% -> 必须标进后者，不算 dropped。
+	assert db == [] and sb['dropped'] == 0, (db, sb)
+	wc = [w for w in wb if (w['x0'], w['y0']) == (440, 280)]
+	assert len(wc) == 1, wb
+	assert 1 in {k['gt_idx'] for k in wc[0]['gts']}, wc[0]
+	assert sb['kept_unique'] == 3 and sb['gt_total'] == sb['kept_unique'] + sb['dropped'], sb
+
+	# T-C 所有窗都装不下 -> 记 dropped，去重恒等式仍成立
+	gc = gb + [{'cls': 1, 'cls_name': 'bird', 'x1': 1150, 'y1': 1150, 'x2': 1300, 'y2': 1250}]
+	wc2, dc, sc = windows_for_frame(gc, [], WB, HB, win=640, merge_dist=320.0,
+	                                edge_cut=0.2, bg_factor=1.0)
+	assert [d['gt_idx'] for d in dc] == [3], dc
+	assert sc['kept_unique'] == 3 and sc['gt_total'] == sc['kept_unique'] + sc['dropped'], sc
+	assert 0.0 < dc[0]['out_frac'] <= 1.0, dc
 
 
 def _selftest_stale():
@@ -254,7 +333,7 @@ def main():
 	assigned = cd.assign_runs(frames)  # 全部帧（含空标帧作额外背景来源候选）
 	cls_names = cfg['motion_classes']
 
-	rows, totals = [], {'frames': 0, 'gt_total': 0, 'kept': 0, 'dropped': 0,
+	rows, totals = [], {'frames': 0, 'gt_total': 0, 'kept': 0, 'kept_unique': 0, 'dropped': 0,
 	                    'target_windows': 0, 'bg_windows': 0, 'bg_tainted': 0, 'bg_dup': 0}
 	plan = []  # (frame, windows, dropped) 先算后写，dry-run 只看账
 	for f in assigned:
@@ -271,7 +350,7 @@ def main():
 		                                      args.merge_dist, args.edge_cut, args.bg_factor)
 		plan.append((f, img, wins, dropped, st))
 		totals['frames'] += 1
-		for k in ('gt_total', 'kept', 'dropped', 'target_windows', 'bg_windows', 'bg_tainted', 'bg_dup'):
+		for k in ('gt_total', 'kept', 'kept_unique', 'dropped', 'target_windows', 'bg_windows', 'bg_tainted', 'bg_dup'):
 			totals[k] += st[k]
 
 	print(f"project: {cfg['project_dir']}  win={args.win} bg_factor={args.bg_factor} "
@@ -292,7 +371,8 @@ def main():
 			             '', '', '', '', 'dropped_edge', ''])
 	if args.dry_run:
 		print(f"dry-run: {len(plan)} frames, windows={totals['target_windows']}+bg{totals['bg_windows']}, "
-		      f"GT {totals['gt_total']} = kept {totals['kept']} + dropped {totals['dropped']}")
+		      f"GT {totals['gt_total']} = 去重 kept {totals['kept_unique']} + dropped {totals['dropped']}"
+		      f"  (kept 总行数 {totals['kept']}，多窗引用 {totals['kept'] - totals['kept_unique']})")
 		return 0
 
 	for sub in ('images/train', 'images/val', 'labels/train', 'labels/val'):
@@ -327,6 +407,9 @@ def main():
 	kept_rows = sum(1 for r in rows if r[11] == 'kept')
 	drop_rows = sum(1 for r in rows if r[11] == 'dropped_edge')
 	assert kept_rows == totals['kept'] and drop_rows == totals['dropped'], "manifest 对账失败"
+	uniq = len({(r[0], r[1], r[5]) for r in rows if r[11] == 'kept'})
+	assert uniq == totals['kept_unique'], "去重 kept 对账失败"
+	assert totals['gt_total'] == uniq + drop_rows, "GT 恒等式失败（须按 (帧,gt_idx) 去重）"
 	label_lines = 0
 	for sp in ('train', 'val'):
 		d = os.path.join(out, 'labels', sp)
@@ -341,7 +424,8 @@ def main():
 				bad += 1
 	print(f"frames={totals['frames']} images={n_img} (target {totals['target_windows']} + bg {totals['bg_windows']}) "
 	      f"| bg 纯度除名 {totals['bg_tainted']} / 同原点去重 {totals['bg_dup']}")
-	print(f"GT 对账: {totals['gt_total']} = kept {kept_rows} + dropped {drop_rows}  | labels 行数吻合 | 尺寸异常 {bad}")
+	print(f"GT 对账: {totals['gt_total']} = 去重 kept {uniq} + dropped {drop_rows}"
+	      f"  | kept 总行数 {kept_rows}（多窗引用 {kept_rows - uniq}）| labels 行数吻合 | 尺寸异常 {bad}")
 	print(f"-> {out}")
 	return 0
 
