@@ -197,35 +197,40 @@ def gui(project, names):
 
 	def render():
 		it = items[app['i']]
-		img = cv2.imread(it['img'])
+		info = (f"[{app['i'] + 1}/{len(items)}] {it['src']}:{it['cat']} {it['base']} {it['cls']} "
+		        f"({it['box'][0]:.0f},{it['box'][1]:.0f})-({it['box'][2]:.0f},{it['box'][3]:.0f})"
+		        f"{'  [已处理]' if it.get('done') else ''}")
+		img = cv2.imread(it['img']) if it['img'] else None
 		if img is None:
 			canvas.delete('all')
-			status.config(text=f"图像缺失: {it['img']}")
+			canvas.create_text(500, 360, fill='#ff8080', font=('Monospace', 14),
+			                   text='图像缺失/读取失败 -> 按 k 跳过或 -> 下一条\n' + info)
+			status.config(text=info)
 			return
+		iH, iW = img.shape[:2]
 		x1, y1, x2, y2 = it['box']
 		cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
 		if app['full']:
-			ow, oh = 3840, 2160
-			s = 1000 / ow
-			view = cv2.resize(img, (1000, int(2160 * s)))
+			s = 1000 / iW
+			view = cv2.resize(img, (1000, max(1, int(iH * s))))
 			b = (x1 * s, y1 * s, x2 * s, y2 * s)
 		else:
 			h = 500
-			oy0 = int(max(0, min(cy - h, H_DEF - 2 * h)))
-			ox0 = int(max(0, min(cx - h, W_DEF - 2 * h)))
-			view = img[oy0:oy0 + 2 * h, ox0:ox0 + 2 * h]
+			oy0 = int(max(0, min(cy - h, iH - 2 * h)))
+			ox0 = int(max(0, min(cx - h, iW - 2 * h)))
+			view = img[oy0:min(iH, oy0 + 2 * h), ox0:min(iW, ox0 + 2 * h)]
 			s = 1000 / view.shape[1]
 			view = cv2.resize(view, (1000, int(view.shape[0] * s)), interpolation=cv2.INTER_NEAREST)
 			b = ((x1 - ox0) * s, (y1 - oy0) * s, (x2 - ox0) * s, (y2 - oy0) * s)
 		view = cv2.cvtColor(view, cv2.COLOR_BGR2RGB)
-		cv2.rectangle(view, (int(b[0]), int(b[1])), (int(b[2]), int(b[3])), (255, 60, 60), 2)
+		cv2.rectangle(view, (int(max(0, b[0])), int(max(0, b[1]))),
+		              (int(min(999, b[2])), int(min(view.shape[0] - 1, b[3]))), (255, 60, 60), 2)
+		cv2.putText(view, info[:110], (6, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 1, cv2.LINE_AA)
 		ph = ImageTk.PhotoImage(Image.fromarray(view))
 		canvas.delete('all')
 		canvas.create_image(0, 0, anchor='nw', image=ph)
 		canvas._ph = ph
-		status.config(text=f"[{app['i'] + 1}/{len(items)}] {it['src']}:{it['cat']} {it['base']} {it['cls']} "
-		                  f"({it['box'][0]:.0f},{it['box'][1]:.0f})-({it['box'][2]:.0f},{it['box'][3]:.0f})"
-		                  f"{'  [已处理]' if it.get('done') else ''}")
+		status.config(text=info)
 
 	def note(it, action):
 		it['done'] = action
