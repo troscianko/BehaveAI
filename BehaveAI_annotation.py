@@ -16,6 +16,7 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageTk
 from index_annotations import AnnotationIndex
 import box_geometry as bg
+import anno_suggest
 
 
 # Try to import YOLO
@@ -196,6 +197,7 @@ try:
 	save_empty_frames = config['DEFAULT']['save_empty_frames'].lower()
 	frame_skip = int(config['DEFAULT'].get('frame_skip', '0'))
 	motion_threshold = -1 * int(config['DEFAULT'].get('motion_threshold', '0'))
+	suggest_cfg = anno_suggest.resolve_suggest_mode(config['DEFAULT'].get, oriented=oriented)
 	
 except KeyError as e:
 	raise KeyError(f"Missing configuration parameter: {e}")
@@ -208,6 +210,11 @@ if static_blocks_motion not in ('true', 'false'):
 	raise ValueError("static_blocks_motion must be 'true' or 'false'")
 if save_empty_frames not in ('true', 'false'):
 	raise ValueError("save_empty_frames must be 'true' or 'false'")
+
+suggest_mode = suggest_cfg['mode']
+crop_suggest_conf = suggest_cfg['conf']
+crop_suggest_model_path = (resolve_project_path(suggest_cfg['model'], '')
+                           if suggest_mode == 'crop640' else None)
 
 primary_classes_info = list(zip(primary_hotkeys, primary_classes))
 secondary_classes_info = list(zip(secondary_hotkeys, secondary_classes))
@@ -342,6 +349,24 @@ if YOLO is not None:
 			print("Failed to load primary motion model:", e)
 	elif primary_motion_classes[0] != '0':
 		print(f"WARN: motion model not found at {primary_motion_model_path} - motion suggestion boxes disabled")
+
+# crop640 建议框：显式选了这条路就不许静默回退，缺件/类名不符一律退出
+model_crop_motion = None
+crop_suggest_cb = None
+if suggest_mode == 'crop640':
+	if YOLO is None:
+		raise SystemExit('motion_suggest_mode=crop640 需要 ultralytics，当前不可用')
+	if not os.path.exists(crop_suggest_model_path):
+		raise SystemExit(f'crop 建议件不存在: {crop_suggest_model_path}')
+	model_crop_motion = YOLO(crop_suggest_model_path)
+	try:
+		crop_suggest_cb = anno_suggest.make_ultralytics_cb(
+			model_crop_motion, crop_suggest_conf, primary_motion_classes)
+	except ValueError as e:
+		raise SystemExit(str(e))
+	print(f'motion 建议框: crop640  件={crop_suggest_model_path}  conf={crop_suggest_conf}')
+else:
+	print('motion 建议框: fullframe（默认）')
 
 secondary_static_models = {}
 secondary_motion_models = {}
@@ -599,7 +624,14 @@ def auto_annotate_local():
 									'primary_conf': conf, 'source': 'static'})
 
 	# Primary motion detection
-	if primary_motion_classes[0] != '0' and model_motion is not None:
+	# crop640 路的窗几何走 crop_detect_suggestions 默认值（640/320/60/50/nms0.5），
+	# 与 build_detect_crops 建库口径逐字一致——改了就会让推理见到训练没见过的窗。
+	if primary_motion_classes[0] != '0' and suggest_mode == 'crop640':
+		for conf, cls_name, x1, y1, x2, y2 in anno_suggest.crop_detect_suggestions(
+				motion_image, crop_suggest_cb, conf_min=crop_suggest_conf):
+			all_detections.append({'coords': (x1, y1, x2, y2), 'primary_class': cls_name,
+									'primary_conf': conf, 'source': 'motion'})
+	elif primary_motion_classes[0] != '0' and model_motion is not None:
 		results_motion = model_motion.predict(motion_image, conf=primary_conf_thresh, verbose=False)
 		for box in results_motion[0].boxes:
 			class_idx = int(box.cls[0])
