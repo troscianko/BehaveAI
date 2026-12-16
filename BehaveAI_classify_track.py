@@ -104,56 +104,75 @@ def load_model_with_ncnn_preference(weights_path, task):
 
 
 
-def move_to_expected(project_path, run_name="train", runs_root="runs"):
-    """
-    If a YOLOv2x-style run was just created under runs/.../<run_name>,
-    move that run/<run_name> directory into project_path/<run_name>.
-    Returns the destination path on success, or None on failure / nothing found.
-    """
-    # look first in runs/detect/**/train then in runs/**/train
-    candidates = glob.glob(os.path.join(runs_root, "detect", "**", run_name), recursive=True)
-    if not candidates:
-        candidates = glob.glob(os.path.join(runs_root, "**", run_name), recursive=True)
+def move_to_expected(project_path, save_dir, run_name="train"):
+    """把 ultralytics 本次真正产出的 save_dir 搬到 project_path/<run_name>。
 
-    # keep only directories
-    candidates = [p for p in candidates if os.path.isdir(p)]
-    if not candidates:
+    save_dir 必须由调用方从 model.trainer.save_dir 传入。绝不靠 glob('runs/**/train') 猜：
+    GUI 以 cwd=项目目录 启动子进程，那里可能躺着无关的陈旧 train 残留，
+    猜中后本函数会 rmtree 目标目录，把刚训好的权重删掉换成别的模型。
+    """
+    dst_train = os.path.join(project_path, run_name)
+    if not save_dir or not os.path.isdir(save_dir):
+        print(f"Warning: YOLO save_dir 不存在，跳过搬运: {save_dir!r}")
         return None
-
-    # pick most recently modified candidate
-    candidates = sorted(candidates, key=os.path.getmtime, reverse=True)
-    src_train = candidates[0]                     # e.g. runs/detect/2026-02-24_train
-    dst_train = os.path.join(project_path, run_name)  # e.g. model_primary_motion/train
+    src_train = os.path.abspath(save_dir)
+    if src_train == os.path.abspath(dst_train):
+        return dst_train                      # 已写在期望位置，无需搬运
 
     try:
-        # remove existing destination so the move yields the expected layout
+        os.makedirs(project_path, exist_ok=True)
         if os.path.exists(dst_train):
-            try:
-                shutil.rmtree(dst_train)
-            except Exception:
-                pass
-
+            shutil.rmtree(dst_train)
         shutil.move(src_train, dst_train)
-
-        # best-effort: remove any now-empty ancestor dirs under runs_root
-        runs_root_abs = os.path.abspath(runs_root)
-        parent = os.path.abspath(os.path.dirname(src_train))
-        # remove upward until we hit runs_root or a non-empty dir
-        while parent.startswith(runs_root_abs):
-            try:
-                if os.path.isdir(parent) and not os.listdir(parent):
-                    shutil.rmtree(parent)
-                    parent = os.path.dirname(parent)
-                else:
-                    break
-            except Exception:
-                break
-
         print(f"Moved YOLO training output: '{src_train}' -> '{dst_train}'")
         return dst_train
     except Exception as e:
         print(f"Warning: failed to move YOLO run folder '{src_train}' -> '{dst_train}': {e}")
         return None
+
+
+def _selftest_move_to_expected():
+    """搬运不许靠 glob 猜产出目录：GUI 以 cwd=项目目录 启动，
+    runs/**/train 会命中无关的陈旧残留，旧实现据此 rmtree 目标目录，
+    把刚训好的权重删掉、把别的模型搬进来（沙箱实测 motion best 被换成 static 件）。"""
+    import tempfile
+    cwd = os.getcwd()
+    os.chdir(tempfile.mkdtemp())
+    try:
+        def w(rel, text):
+            os.makedirs(os.path.dirname(rel), exist_ok=True)
+            with open(rel, 'w') as f:
+                f.write(text)
+
+        def best():
+            with open('model_primary_motion/train/weights/best.pt') as f:
+                return f.read()
+
+        # 真实布局：项目里躺着无关的陈旧 static 残留
+        w('runs/detect/model_primary_static/train/weights/best.pt', 'STATIC')
+        # M1/M3 本次训练直接写在期望位置 -> 不许动任何东西
+        w('model_primary_motion/train/weights/best.pt', 'MOTION-FRESH')
+        assert move_to_expected('model_primary_motion', 'model_primary_motion/train') == 'model_primary_motion/train'
+        assert best() == 'MOTION-FRESH', '刚训好的权重被替换了'
+        assert os.path.exists('runs/detect/model_primary_static/train/weights/best.pt'), '无关残留被搬走了'
+        # M2 产出确实在别处 -> 搬过来替换旧目录
+        w('runs/detect/2026_train/weights/best.pt', 'MOTION-NEW')
+        assert move_to_expected('model_primary_motion', 'runs/detect/2026_train') == 'model_primary_motion/train'
+        assert best() == 'MOTION-NEW'
+        assert not os.path.exists('runs/detect/2026_train')
+        assert os.path.exists('runs/detect/model_primary_static/train/weights/best.pt')
+        # M4 save_dir 缺失/不存在 -> 返回 None 且目标一字不动
+        for bad in ('', None, 'runs/detect/nope'):
+            assert move_to_expected('model_primary_motion', bad) is None, bad
+            assert best() == 'MOTION-NEW', bad
+    finally:
+        os.chdir(cwd)
+    print('ok')
+    return 0
+
+
+if '--selftest' in sys.argv:
+    sys.exit(_selftest_move_to_expected())
 
 
 
@@ -270,6 +289,8 @@ try:
 	primary_static_project_path = 'model_primary_static'
 	primary_static_model_path = os.path.join('model_primary_static', "train", "weights", "best.pt")
 	primary_static_yaml_path = 'static_annotations.yaml'
+
+	# 视频改名后按 ini 别名映射回旧 GT 前缀，与 Annotate 同口径
 	
 	primary_motion_project_path = 'model_primary_motion'
 	primary_motion_model_path = os.path.join('model_primary_motion', "train", "weights", "best.pt")
@@ -486,7 +507,7 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 					exist_ok=True,
 					**(extra_train_kwargs or {})
 				)
-				move_to_expected(project_path, run_name="train", runs_root="runs")
+				move_to_expected(project_path, str(getattr(model.trainer, 'save_dir', '')))
 				print(f'Done training {model_type} model')
 				# Update saved train count
 				with open(os.path.join(project_path, 'train_count.txt'), 'w') as f:
@@ -519,7 +540,7 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 			exist_ok=True,
 			**(extra_train_kwargs or {})
 		)
-		move_to_expected(project_path, run_name="train", runs_root="runs")
+		move_to_expected(project_path, str(getattr(model.trainer, 'save_dir', '')))
 		print(f'Done training {model_type} model')
 
 		current_count = count_images_in_dataset(yaml_path)
