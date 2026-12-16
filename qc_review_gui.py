@@ -189,7 +189,7 @@ def gui(project, names):
 
 	root = tk.Tk()
 	root.title(f"GT 嫌疑复核 ({len(items)} 条)  d删 1/2改类 k保留 a该标 <-/->翻页 f全帧 u撤销")
-	canvas = tk.Canvas(root, width=1000, height=760, bg='#101010', highlightthickness=0)
+	canvas = tk.Canvas(root, width=760, height=760, bg='#101010', highlightthickness=0)
 	canvas.pack()
 	status = tk.Label(root, anchor='w', font=('Monospace', 11))
 	status.pack(fill='x')
@@ -203,7 +203,7 @@ def gui(project, names):
 		img = cv2.imread(it['img']) if it['img'] else None
 		if img is None:
 			canvas.delete('all')
-			canvas.create_text(500, 360, fill='#ff8080', font=('Monospace', 14),
+			canvas.create_text(380, 360, fill='#ff8080', font=('Monospace', 14),
 			                   text='图像缺失/读取失败 -> 按 k 跳过或 -> 下一条\n' + info)
 			status.config(text=info)
 			return
@@ -211,20 +211,20 @@ def gui(project, names):
 		x1, y1, x2, y2 = it['box']
 		cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
 		if app['full']:
-			s = 1000 / iW
-			view = cv2.resize(img, (1000, max(1, int(iH * s))))
+			s = 760 / iW
+			view = cv2.resize(img, (760, max(1, int(iH * s))))
 			b = (x1 * s, y1 * s, x2 * s, y2 * s)
 		else:
 			h = 500
 			oy0 = int(max(0, min(cy - h, iH - 2 * h)))
 			ox0 = int(max(0, min(cx - h, iW - 2 * h)))
 			view = img[oy0:min(iH, oy0 + 2 * h), ox0:min(iW, ox0 + 2 * h)]
-			s = 1000 / view.shape[1]
-			view = cv2.resize(view, (1000, int(view.shape[0] * s)), interpolation=cv2.INTER_NEAREST)
+			s = 760 / view.shape[1]
+			view = cv2.resize(view, (760, int(view.shape[0] * s)), interpolation=cv2.INTER_NEAREST)
 			b = ((x1 - ox0) * s, (y1 - oy0) * s, (x2 - ox0) * s, (y2 - oy0) * s)
 		view = cv2.cvtColor(view, cv2.COLOR_BGR2RGB)
 		cv2.rectangle(view, (int(max(0, b[0])), int(max(0, b[1]))),
-		              (int(min(999, b[2])), int(min(view.shape[0] - 1, b[3]))), (255, 60, 60), 2)
+		              (int(min(759, b[2])), int(min(view.shape[0] - 1, b[3]))), (255, 60, 60), 2)
 		cv2.putText(view, info[:110], (6, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 1, cv2.LINE_AA)
 		ph = ImageTk.PhotoImage(Image.fromarray(view))
 		canvas.delete('all')
