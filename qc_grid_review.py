@@ -659,6 +659,7 @@ class Editor:
 def audit(windows, man_rows, models, names, gt_idx=None):
 	"""三恒等式：kept 行数 == 窗 txt 总行数；每 kept 行命中活 GT 行且类名一致；每窗 txt 行数 == 该窗 kept 数。
 	GT 行已死/缺失记为 orphan（已知合法状态：GT 先改、窗库未重建），不算恒等式失败。
+	一个 GT 框可标进多扇窗，故 kept 是 (窗,框) 对数；kept_unique 按 (帧,gt_idx) 去重才是 GT 框数。
 	传入 gt_idx 时另查反方向覆盖（GT 有目标却无窗），同样是合法状态、不改 ok；
 	不传则该项为 None，表示未测量——不能用 0 冒充"无缺口"。"""
 	files = {w['file'] for w in windows}
@@ -704,7 +705,9 @@ def audit(windows, man_rows, models, names, gt_idx=None):
 	if len(kept) != lines:
 		problems.append(f'kept {len(kept)} != 窗 txt 总行数 {lines}')
 	unc = uncovered_gt(gt_idx, man_rows, len(names)) if gt_idx is not None else None
+	uniq = len({(r[0], r[1], r[5]) for r in kept})
 	return {'ok': not problems, 'kept': len(kept), 'crop_lines': lines,
+	        'kept_unique': uniq, 'multi_refs': len(kept) - uniq,
 	        'orphans': orphans, 'stale': stale, 'windows': len(windows),
 	        'uncovered_frames': len(unc) if unc is not None else None,
 	        'uncovered_rows': sum(n for _, n in unc) if unc is not None else None,
@@ -1328,8 +1331,46 @@ def _selftest():
 	assert audit(w18, m18, md18, names)['uncovered_frames'] is None, \
 		'不传 gt_idx 时未测量，须显式 None，不能用 0 冒充"无缺口"'
 
+	_selftest_multiwin_caliber(names)
 	print("ok")
 	return 0
+
+
+def _selftest_multiwin_caliber(names):
+	"""T38/T39 多窗标注：一个 GT 框标进所有装得下的窗。
+	建库侧曾按中心距只给宿主窗，邻窗里的真目标未标注 ⇒ 那扇窗在教模型"这里是背景"，
+	复核器补的框也在下次重建后从该窗消失（必现于 bird_0105_291）。"""
+	import tempfile
+	import build_detect_crops as bdc
+
+	# T38 audit 报去重对账：kept 总行数可 > GT 行数，去重后才是"标了多少个 GT 框"
+	P, C = _fixture(tempfile.mkdtemp())
+	wins, man, models, _ = _load(P, C)
+	rep = audit(wins, man, models, names)
+	assert rep['ok'] is True, rep
+	assert rep['kept'] == 5 and rep['kept_unique'] == 4, rep   # vidA_10 的 drone 落两窗
+	assert rep['multi_refs'] == rep['kept'] - rep['kept_unique'] == 1, rep
+
+	# T39 口径一致性守卫：同一帧同一组框，建库 windows_for_frame 与复核器 _targets_for
+	# 必须产出同一组 (窗原点, gt_idx)。两者规则曾不一致，每次重建都抹平复核器的多窗写回。
+	W = H = 2000
+	gts = [
+		{'cls': 1, 'cls_name': 'bird',  'x1': 960, 'y1': 880, 'x2': 1040, 'y2': 920},
+		{'cls': 1, 'cls_name': 'bird',  'x1': 790, 'y1': 1130, 'x2': 870, 'y2': 1170},
+		{'cls': 0, 'cls_name': 'drone', 'x1': 760, 'y1': 1160, 'x2': 840, 'y2': 1200},
+	]
+	bwins, _d, _st = bdc.windows_for_frame(gts, [], W, H, win=640, merge_dist=320.0,
+	                                       edge_cut=0.2, bg_factor=1.0)
+	bpairs = {((w['x0'], w['y0']), k['gt_idx']) for w in bwins for k in w['gts']}
+	stub = type('S', (), {})()
+	stub.windows = [{'base': 'f', 'x0': w['x0'], 'y0': w['y0'], 'boxes': []} for w in bwins]
+	rpairs = set()
+	for gi, g in enumerate(gts):
+		box = (g['x1'], g['y1'], g['x2'], g['y2'])
+		for w, _wb in Editor._targets_for(stub, 'f', box, 0.2):
+			rpairs.add(((w['x0'], w['y0']), gi))
+	assert bpairs == rpairs, f'建库 {sorted(bpairs)} != 复核器 {sorted(rpairs)}'
+	assert len(bpairs) == 6, bpairs   # 3 框 × 2 窗，全 100% 覆盖
 
 
 # ---------------- Tk UI ----------------
@@ -1436,7 +1477,8 @@ def smoke(args, cfg, out):
 	cv2.imwrite(out, sheet)
 	rep = audit(wins, man, models, cfg['motion_classes'], gt_idx=gt_index(cfg['project_dir']))
 	print(f'页 {pi + 1}/{len(pages)}  窗 {len(wins)}  图 {sheet.shape[1]}x{sheet.shape[0]}  -> {out}')
-	print(f'audit ok={rep["ok"]} kept={rep["kept"]} crop_lines={rep["crop_lines"]} orphans={rep["orphans"]}')
+	print(f'audit ok={rep["ok"]} kept={rep["kept"]} (去重 {rep["kept_unique"]} + 多窗引用 {rep["multi_refs"]}) '
+	      f'crop_lines={rep["crop_lines"]} orphans={rep["orphans"]}')
 	for w in warns[:10]:
 		print('WARN', w)
 	return 0
@@ -1453,7 +1495,8 @@ def gui(args, cfg, drive=None):
 	for w in warns[:20]:
 		print('WARN', w)
 	rep = audit(wins, man, models, cfg['motion_classes'], gt_idx=gt_index(cfg['project_dir']))
-	print(f'窗 {len(wins)} 扇  audit ok={rep["ok"]} kept={rep["kept"]} orphans={rep["orphans"]}')
+	print(f'窗 {len(wins)} 扇  audit ok={rep["ok"]} kept={rep["kept"]} '
+	      f'(去重 {rep["kept_unique"]} + 多窗引用 {rep["multi_refs"]}) orphans={rep["orphans"]}')
 	uw = _uncovered_warn(rep)
 	if uw:
 		print('WARN', uw)
