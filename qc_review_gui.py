@@ -210,6 +210,10 @@ def gui(project, names):
 			return
 		iH, iW = img.shape[:2]
 		x1, y1, x2, y2 = it['box']
+		if x2 - x1 < 2:  # 舍入塌边的橙框(如贴窗缝 0 宽)撑到最小可视
+			x1, x2 = (x1 + x2) / 2 - 3, (x1 + x2) / 2 + 3
+		if y2 - y1 < 2:
+			y1, y2 = (y1 + y2) / 2 - 3, (y1 + y2) / 2 + 3
 		cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
 		h = (1000, 500, 250)[app['zoom']]
 		if app['full']:
