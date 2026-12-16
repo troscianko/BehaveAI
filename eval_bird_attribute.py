@@ -141,7 +141,7 @@ def main():
 		val_bases = val_bases[:args.limit]
 
 	from ultralytics import YOLO
-	model = YOLO(args.model or os.path.join(crops_dir, 'runs', 'crop_motion_pure', 'weights', 'best.pt'))
+	model = YOLO(args.model or os.path.join(cfg['project_dir'], 'runs', 'crop_motion_pure', 'weights', 'best.pt'))
 	frame_map = {f['base']: f for f in cd.enumerate_frames(cfg['project_dir'])}
 
 	rows = []
