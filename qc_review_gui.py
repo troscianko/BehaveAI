@@ -178,6 +178,7 @@ def gui(project, names):
 	from tkinter import ttk
 	from PIL import Image, ImageTk
 	import cv2
+	import numpy as np
 
 	items = build_items(project, names)
 	if not items:
@@ -193,7 +194,7 @@ def gui(project, names):
 	canvas.pack()
 	status = tk.Label(root, anchor='w', font=('Monospace', 11))
 	status.pack(fill='x')
-	app = {'i': 0, 'full': False, 'undo': []}
+	app = {'i': 0, 'full': False, 'undo': [], 'zoom': 1}
 
 	def render():
 		it = items[app['i']]
@@ -207,6 +208,9 @@ def gui(project, names):
 			                   text='图像缺失/读取失败 -> 按 k 跳过或 -> 下一条\n' + info)
 			status.config(text=info)
 			return
+		iH, iW = img.shape[:2]
+		x1, y1, x2, y2 = it['box']
+		cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
 		h = (1000, 500, 250)[app['zoom']]
 		if app['full']:
 			s = 760 / iW
@@ -304,10 +308,13 @@ def gui(project, names):
 	def toggle_full(_e=None):
 		app['full'] = not app['full']; render()
 
+	def cycle_zoom(_e=None):
+		app['zoom'] = (app['zoom'] + 1) % 3; render()
+
 	root.bind('d', do_delete); root.bind('1', lambda e: do_relabel('drone'))
 	root.bind('2', lambda e: do_relabel('bird'))
 	root.bind('k', do_keep); root.bind('a', do_should)
-	root.bind('f', toggle_full); root.bind('u', undo)
+	root.bind('f', toggle_full); root.bind('u', undo); root.bind('z', cycle_zoom)
 	root.bind('<Left>', lambda e: move(-1)); root.bind('<Right>', lambda e: move(1))
 	root.bind('q', lambda e: root.destroy())
 	render()
