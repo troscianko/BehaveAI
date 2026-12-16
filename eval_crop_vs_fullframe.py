@@ -85,6 +85,7 @@ def main():
 	ap.add_argument('--conf', type=float, default=0.5, help='production conf for all arms')
 	ap.add_argument('--limit', type=int, default=0)
 	ap.add_argument('--arms', default='all', help='comma list of fullframe640,crop_detect,cls640')
+	ap.add_argument('--crop-model', default=None, help='default detect_crops_640/runs/crop_motion/weights/best.pt')
 	args = ap.parse_args()
 	cfg = cd.load_config(args.ini)
 	crops = os.path.join(cfg['project_dir'], 'detect_crops_640')
@@ -99,7 +100,7 @@ def main():
 	from ultralytics import YOLO
 	arms = {
 		'fullframe640': YOLO(os.path.join(cfg['project_dir'], 'model_primary_motion', 'train', 'weights', 'best.pt')),
-		'crop_detect': YOLO(os.path.join(crops, 'runs', 'crop_motion', 'weights', 'best.pt')),
+		'crop_detect': YOLO(args.crop_model or os.path.join(crops, 'runs', 'crop_motion', 'weights', 'best.pt')),
 	}
 	cls_cands = [os.path.join(cfg['project_dir'], 'crops_224', 'runs', 'cls_motion640', 'weights', 'best.pt'),
 	             os.path.join(cfg['project_dir'], '..', '..', 'runs', 'classify', 'projects', 'drone',

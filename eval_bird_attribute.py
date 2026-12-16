@@ -130,6 +130,7 @@ def main():
 	ap.add_argument('--cls', default='all', help='bird|drone|all')
 	ap.add_argument('--limit', type=int, default=0)
 	ap.add_argument('--conf', type=float, default=0.5)
+	ap.add_argument('--model', default=None)
 	args = ap.parse_args()
 	cfg = cd.load_config(args.ini)
 	crops_dir = os.path.join(cfg['project_dir'], 'detect_crops_640')
@@ -140,7 +141,7 @@ def main():
 		val_bases = val_bases[:args.limit]
 
 	from ultralytics import YOLO
-	model = YOLO(os.path.join(crops_dir, 'runs', 'crop_motion', 'weights', 'best.pt'))
+	model = YOLO(args.model or os.path.join(crops_dir, 'runs', 'crop_motion_pure', 'weights', 'best.pt'))
 	frame_map = {f['base']: f for f in cd.enumerate_frames(cfg['project_dir'])}
 
 	rows = []

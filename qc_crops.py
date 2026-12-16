@@ -129,6 +129,7 @@ def main():
 
 	scale = 1.0  # full-res cells: 30-60px targets must stay visible
 	written, flag_log = [], []
+	orange_rows = []  # 判读单：每扇含橙框的窗一行, verdict 列由用户填
 	for (sp, g), items in sorted(groups.items()):
 		if args.only == 'bg' and g != 'bg':
 			continue
@@ -154,6 +155,8 @@ def main():
 					foreign.append((gt['cls_name'], round(ix1, 1), round(iy1, 1), round(ix2, 1), round(iy2, 1)))
 			if g == 'bg' and foreign:
 				flag_log.append(f"{sp}/{fn}: purity leak {foreign}")
+			for fx in foreign:
+				orange_rows.append([sp, g, fn, fx[0], int(fx[1]), int(fx[2]), int(fx[3]), int(fx[4]), ''])
 			c = cell(ip, w['boxes'], foreign, scale)
 			if c is not None:
 				cells.append(c)
@@ -163,6 +166,11 @@ def main():
 			cv2.imwrite(os.path.join(out_dir, tag), img)
 			written.append(tag)
 	print(f"sheets -> {out_dir}: {len(written)} pages")
+	with open(os.path.join(out_dir, 'orange_cells.csv'), 'w', newline='') as fh:
+		wr = csv.writer(fh)
+		wr.writerow(['split', '组', '窗文件', '橙框类', 'x1', 'y1', 'x2', 'y2', '判读(删/改类/该标/保留)'])
+		wr.writerows(orange_rows)
+	print(f"判读单 -> {os.path.join(out_dir, 'orange_cells.csv')}: {len(orange_rows)} 行")
 	for f in flag_log:
 		print("LEAK!", f)
 	print("判读归用户；框色义: 绿=窗内已标注, 橙=4K GT 可见但未标 (?类名)")

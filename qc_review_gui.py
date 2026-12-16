@@ -16,7 +16,6 @@ Interactive GT suspect reviewer (Tk).
 Usage: python3 qc_review_gui.py [--ini ...] [--selftest]
 """
 import argparse
-import configparser
 import csv
 import os
 import sys
@@ -302,11 +301,10 @@ def main():
 	args = ap.parse_args()
 	if args.selftest:
 		return _selftest()
-	cp = configparser.ConfigParser()
-	cp.read(args.ini)
-	names = [s.strip() for s in cp['DEFAULT'].get('primary_motion_classes', 'drone,bird').split(',') if s.strip()]
-	project = cp['DEFAULT'].get('project_dir') or os.path.join(os.path.dirname(os.path.abspath(args.ini)), 'projects', 'drone')
-	return gui(project, names)
+	import crop_dataset as cd
+	cfg = cd.load_config(args.ini)
+	names = [s.strip() for s in cfg['motion_classes'] if s.strip()]
+	return gui(cfg['project_dir'], names)
 
 
 if __name__ == '__main__':
