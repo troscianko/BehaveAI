@@ -88,6 +88,21 @@ def gt_index(project_dir):
 	return idx
 
 
+def uncovered_gt(gt_idx, man_rows, nc):
+	"""GT 有目标、窗库里却没有任何窗的帧 -> [(base, 活行数)]，按 base 排序。
+	audit 的三恒等式只查窗库->GT 方向，查不出这类缺口：新标注不重建就既不显示、也不报警。
+	空标帧无窗属正常（建库不给空帧建窗），不计入。"""
+	lib = {f'{r[0]}_{r[1]}' for r in man_rows}
+	out = []
+	for base in sorted(gt_idx):
+		if base in lib:
+			continue
+		n = len(load_gt_model(gt_idx[base][1], nc)['valid'])
+		if n:
+			out.append((base, n))
+	return out
+
+
 def load_gt_model(path, nc):
 	"""文件全部行（含无效行，逐字保留）+ 有效行 uid 表。gt_idx 是 load_frame_gt 过滤后的下标，
 	不是文件行号：len(parts)<5 或 cls>=nc 的行被跳过。"""
@@ -641,9 +656,11 @@ class Editor:
 		return True
 
 
-def audit(windows, man_rows, models, names):
+def audit(windows, man_rows, models, names, gt_idx=None):
 	"""三恒等式：kept 行数 == 窗 txt 总行数；每 kept 行命中活 GT 行且类名一致；每窗 txt 行数 == 该窗 kept 数。
-	GT 行已死/缺失记为 orphan（已知合法状态：GT 先改、窗库未重建），不算恒等式失败。"""
+	GT 行已死/缺失记为 orphan（已知合法状态：GT 先改、窗库未重建），不算恒等式失败。
+	传入 gt_idx 时另查反方向覆盖（GT 有目标却无窗），同样是合法状态、不改 ok；
+	不传则该项为 None，表示未测量——不能用 0 冒充"无缺口"。"""
 	files = {w['file'] for w in windows}
 	kept = [r for r in man_rows if r[11] == 'kept' and r[12] in files]
 	by_key = {(w['file'], b['gt_idx']): (w, b) for w in windows for b in w['boxes']}
@@ -686,8 +703,21 @@ def audit(windows, man_rows, models, names):
 			problems.append(f'{f}: {nb} 条 bg 行重复')
 	if len(kept) != lines:
 		problems.append(f'kept {len(kept)} != 窗 txt 总行数 {lines}')
+	unc = uncovered_gt(gt_idx, man_rows, len(names)) if gt_idx is not None else None
 	return {'ok': not problems, 'kept': len(kept), 'crop_lines': lines,
-	        'orphans': orphans, 'stale': stale, 'windows': len(windows), 'problems': problems}
+	        'orphans': orphans, 'stale': stale, 'windows': len(windows),
+	        'uncovered_frames': len(unc) if unc is not None else None,
+	        'uncovered_rows': sum(n for _, n in unc) if unc is not None else None,
+	        'uncovered': unc[:20] if unc is not None else None,
+	        'problems': problems}
+
+
+def _uncovered_warn(rep):
+	n = rep.get('uncovered_frames')
+	if not n:
+		return None
+	return (f'窗库落后于 GT：{n} 帧 / {rep["uncovered_rows"]} 行有目标却无窗，'
+	        f'这些新标注在复核器里看不到；重跑 build_detect_crops.py 后再复核')
 
 
 # ---------------- 渲染纯核心 ----------------
@@ -1278,6 +1308,26 @@ def _selftest():
 	assert ed17b.relabel(w17a, 0, 0) is None
 	assert _read_raw(os.path.join(fix17, 'files', 'gt_train_vidA_11.txt')) == orig17, '备份被二次改动覆盖'
 
+	# T36 GT->窗库覆盖守卫：有目标却无窗的帧必须报出来；空标帧无窗属正常，不算缺口。
+	# 三恒等式全是窗库->GT 方向，查不出这类缺口（新标注既不显示、audit 也照报 ok）。
+	P18, C18 = _fixture(tempfile.mkdtemp())
+	w18, m18, md18, _ = load_windows(C18, P18, names)
+	g18 = gt_index(P18)
+	assert uncovered_gt(g18, m18, len(names)) == [], 'fixture 初始不应有缺口'
+	with open(os.path.join(P18, 'annot_motion', 'labels', 'train', 'vidA_90.txt'), 'w') as f:
+		f.write('0 0.500000 0.500000 0.040000 0.030000\n')   # 建库后新增，有目标
+	with open(os.path.join(P18, 'annot_motion', 'labels', 'train', 'vidA_91.txt'), 'w') as f:
+		f.write('')                                          # 建库后新增，空标帧
+	g18 = gt_index(P18)
+	assert uncovered_gt(g18, m18, len(names)) == [('vidA_90', 1)], uncovered_gt(g18, m18, len(names))
+
+	# T37 audit 带 gt_idx 时报缺口计数，但不改 ok——库落后于 GT 是合法状态（同 orphan）
+	rep18 = audit(w18, m18, md18, names, gt_idx=g18)
+	assert rep18['uncovered_frames'] == 1 and rep18['uncovered_rows'] == 1, rep18
+	assert rep18['ok'] is True, rep18
+	assert audit(w18, m18, md18, names)['uncovered_frames'] is None, \
+		'不传 gt_idx 时未测量，须显式 None，不能用 0 冒充"无缺口"'
+
 	print("ok")
 	return 0
 
@@ -1384,7 +1434,7 @@ def smoke(args, cfg, out):
 		cv2.putText(panel, ln, (8, y + 16 + k * 20), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (150, 150, 150), 1, cv2.LINE_AA)
 	sheet = np.hstack([grid, panel])
 	cv2.imwrite(out, sheet)
-	rep = audit(wins, man, models, cfg['motion_classes'])
+	rep = audit(wins, man, models, cfg['motion_classes'], gt_idx=gt_index(cfg['project_dir']))
 	print(f'页 {pi + 1}/{len(pages)}  窗 {len(wins)}  图 {sheet.shape[1]}x{sheet.shape[0]}  -> {out}')
 	print(f'audit ok={rep["ok"]} kept={rep["kept"]} crop_lines={rep["crop_lines"]} orphans={rep["orphans"]}')
 	for w in warns[:10]:
@@ -1402,8 +1452,11 @@ def gui(args, cfg, drive=None):
 		return 1
 	for w in warns[:20]:
 		print('WARN', w)
-	rep = audit(wins, man, models, cfg['motion_classes'])
+	rep = audit(wins, man, models, cfg['motion_classes'], gt_idx=gt_index(cfg['project_dir']))
 	print(f'窗 {len(wins)} 扇  audit ok={rep["ok"]} kept={rep["kept"]} orphans={rep["orphans"]}')
+	uw = _uncovered_warn(rep)
+	if uw:
+		print('WARN', uw)
 	for p in rep['problems'][:10]:
 		print('AUDIT', p)
 
@@ -1860,9 +1913,12 @@ def main():
 	if args.audit:
 		wins_all, man, models, warns = load_windows(crops, cfg['project_dir'], cfg['motion_classes'])
 		wins = filter_windows(wins_all, args.only, args.split, args.video)
-		rep = audit(wins, man, models, cfg['motion_classes'])
+		rep = audit(wins, man, models, cfg['motion_classes'], gt_idx=gt_index(cfg['project_dir']))
 		for w in warns:
 			print('WARN', w)
+		uw = _uncovered_warn(rep)
+		if uw:
+			print('WARN', uw)
 		print(json.dumps(rep, ensure_ascii=False, indent=2))
 		return 0 if rep['ok'] else 1
 	if args.repair:
@@ -1870,7 +1926,7 @@ def main():
 		plan = ed.repair(apply=args.apply)
 		print(json.dumps(plan, ensure_ascii=False, indent=2))
 		if plan.get('applied'):
-			rep = audit(wins, man, models, cfg['motion_classes'])
+			rep = audit(wins, man, models, cfg['motion_classes'], gt_idx=gt_index(cfg['project_dir']))
 			print(json.dumps(rep, ensure_ascii=False, indent=2))
 			return 0 if rep['ok'] else 1
 		return 0

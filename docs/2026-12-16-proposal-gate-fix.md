@@ -136,5 +136,30 @@ md5 : 9ebd32a0ac135ef6de72202fcbdea8bd   (= v4)
    实测有 **95 扇**可用纯背景窗（min_area=12）全被浪费。属算法语义改动，需另开一轮。
 2. **复核补的 ~90 行还没进窗库几何**：复核器三处同步写但不重算窗原点，
    audit 绿不代表几何一致，彻底一致仍需重建 + 重训。
-3. `--audit` 仍缺"GT→窗库覆盖"守卫（另案，未批准）。
+3. ~~`--audit` 仍缺"GT→窗库覆盖"守卫~~ —— **已补**，见下节。
 4. 未 push。
+
+## 补：`--audit` 的 GT→窗库覆盖守卫
+
+三恒等式全是窗库→GT 方向，新标注既不显示、audit 也照报 `ok=true`。本轮开头就踩在这里。
+
+新增纯核 `uncovered_gt(gt_idx, man_rows, nc)`：GT 有目标却无任何窗的帧 → `[(base, 活行数)]`。
+**空标帧无窗属正常，不计入**（建库不给空帧建窗）。`audit(..., gt_idx=None)` 增报
+`uncovered_frames / uncovered_rows / uncovered`（列表截前 20）；不传 `gt_idx` 时三项为
+`None` 而非 0——**未测量不能用 0 冒充"无缺口"**。缺口是合法状态（同 orphan），**不改 `ok`**。
+`--audit` / GUI 启动 / `--smoke` / `--repair` 四处接线，文案单一来源 `_uncovered_warn`。
+
+用例 T36/T37，**RED 实证**：实现前 `NameError: name 'uncovered_gt' is not defined`。
+T36 造"有目标无窗"+"空标无窗"两帧，断言只报前者；T37 断言计数正确、`ok` 仍 True、
+不传 `gt_idx` 时为 `None`。
+
+真实 CLI 正证据（临时项目副本，GT 复制、窗库与图片符号链接，加一帧有目标 GT + 一帧空标）：
+
+```
+WARN 窗库落后于 GT：1 帧 / 1 行有目标却无窗，这些新标注在复核器里看不到；重跑 build_detect_crops.py 后再复核
+"uncovered_frames": 1, "uncovered_rows": 1, "uncovered": [["zznew_9001", 1]]
+"ok": true
+```
+
+空标帧 `zznew_9002` 正确地未被计入。真实项目当前 `uncovered_frames: 0`（无缺口）。
+临时副本已清理，真实数据未动。8 个 selftest 全 `ok`。
