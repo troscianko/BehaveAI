@@ -140,7 +140,44 @@ def _selftest():
 	                                   edge_cut=0.2, bg_factor=0.5)
 	assert st2['bg_windows'] == 0, st2
 	_selftest_purity()
+	_selftest_stale()
 	print("ok")
+
+
+def _selftest_stale():
+	"""陈旧件清扫必须按 (split, 窗名) 判活：新增帧会让 assign_runs 翻转部分帧的 split，
+	只按窗名判活会把旧 split 的同名副本留下 -> 同一窗同时进 train 和 val（实测 51 窗 / 54 行）。"""
+	import tempfile
+	out = tempfile.mkdtemp()
+	for sp in ('train', 'val'):
+		for sub in ('images', 'labels'):
+			os.makedirs(os.path.join(out, sub, sp), exist_ok=True)
+	# flip: 本轮属 val，但 train 下留着上一轮的同名副本
+	for sp in ('train', 'val'):
+		open(os.path.join(out, 'labels', sp, 'flip.txt'), 'w').write('0 0.5 0.5 0.1 0.1\n' * 2)
+		open(os.path.join(out, 'images', sp, 'flip.jpg'), 'w').write('x')
+	# dead: 本轮 manifest 里根本没有
+	open(os.path.join(out, 'labels', 'val', 'dead.txt'), 'w').write('1 0.5 0.5 0.1 0.1\n')
+	open(os.path.join(out, 'images', 'val', 'dead.jpg'), 'w').write('x')
+	# stay: 本轮仍在 train
+	open(os.path.join(out, 'labels', 'train', 'stay.txt'), 'w').write('0 0.5 0.5 0.1 0.1\n')
+	open(os.path.join(out, 'images', 'train', 'stay.jpg'), 'w').write('x')
+	rows = [['v', '1', 'val', '0', '0', '0', 'drone', '', '', '', '', 'kept', 'flip.jpg'],
+	        ['v', '2', 'train', '0', '0', '0', 'drone', '', '', '', '', 'kept', 'stay.jpg'],
+	        ['v', '3', 'val', '', '', '0', 'bird', '', '', '', '', 'dropped_edge', '']]
+	stale = os.path.join(out, '_stale', 't')
+	n = sweep_stale(out, rows, stale)
+	assert n == 4, n                                   # flip 的 train 副本 2 + dead 的 val 副本 2
+	assert os.path.exists(os.path.join(out, 'labels/val/flip.txt'))
+	assert os.path.exists(os.path.join(out, 'images/val/flip.jpg'))
+	assert not os.path.exists(os.path.join(out, 'labels/train/flip.txt')), '旧 split 副本必须移走'
+	assert not os.path.exists(os.path.join(out, 'images/train/flip.jpg'))
+	assert not os.path.exists(os.path.join(out, 'labels/val/dead.txt'))
+	assert os.path.exists(os.path.join(out, 'labels/train/stay.txt'))
+	assert os.path.exists(os.path.join(stale, 'labels/train/flip.txt'))
+	lines = sum(sum(1 for _ in open(os.path.join(out, 'labels', sp, f)))
+	            for sp in ('train', 'val') for f in os.listdir(os.path.join(out, 'labels', sp)))
+	assert lines == 3, lines                           # flip 2 + stay 1，与 kept 行数同口径
 
 
 def _selftest_purity():
@@ -166,6 +203,25 @@ def _selftest_purity():
 		iy = max(0, min(w['y0'] + 200, 140) - max(w['y0'], 100))
 		assert ix * iy == 0, w
 	assert st['bg_windows'] == len(bgs) <= 3, st
+
+
+def sweep_stale(out, rows, stale_dir):
+	"""本轮 manifest 之外的 (jpg,txt) 移入 stale_dir。
+	判活键必须是 (split, 窗名)：新增帧会让 assign_runs 翻转部分帧的 split，
+	只按窗名判活会留下旧 split 的同名副本，同一扇窗同时进 train 和 val。"""
+	live = {(r[2], r[12][:-4]) for r in rows if r[12]}
+	n = 0
+	for sp in ('train', 'val'):
+		for sub in ('images', 'labels'):
+			d = os.path.join(out, sub, sp)
+			if not os.path.isdir(d):
+				continue
+			for fn in sorted(os.listdir(d)):
+				if (sp, os.path.splitext(fn)[0]) not in live:
+					os.makedirs(os.path.join(stale_dir, sub, sp), exist_ok=True)
+					os.replace(os.path.join(d, fn), os.path.join(stale_dir, sub, sp, fn))
+					n += 1
+	return n
 
 
 def to_yolo_line(g, win):
@@ -264,17 +320,8 @@ def main():
 
 	# 陈旧件清扫：本轮 manifest 之外的 (jpg,txt) 对移入 _stale/<ts>/（防纯度除名后孤儿窗继续进训练）
 	import time as _t
-	live = {r[12][:-4] for r in rows if r[12]}
 	stale_dir = os.path.join(out, '_stale', _t.strftime('%Y%m%d-%H%M%S'))
-	n_stale = 0
-	for sp in ('train', 'val'):
-		for sub in ('images', 'labels'):
-			d = os.path.join(out, sub, sp)
-			for fn in sorted(os.listdir(d)):
-				if os.path.splitext(fn)[0] not in live:
-					os.makedirs(os.path.join(stale_dir, sub, sp), exist_ok=True)
-					os.replace(os.path.join(d, fn), os.path.join(stale_dir, sub, sp, fn))
-					n_stale += 1
+	n_stale = sweep_stale(out, rows, stale_dir)
 
 	# 对账
 	kept_rows = sum(1 for r in rows if r[11] == 'kept')
