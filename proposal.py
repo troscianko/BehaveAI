@@ -20,19 +20,29 @@ MERGE_KERNEL = 9  # px, closes trail fragments into one component
 
 def hot_proposals(motion_bgr, thresh=30, min_area=8):
 	"""Return list of dicts {x,y,w,h,cx,cy,area}, largest-first-ish (component order)."""
-	hot = motion_bgr.max(axis=2) >= thresh
+	# 逐平面 maximum 比 ndarray.max(axis=2) 快一个量级（4K 实测 12ms vs 165ms）：
+	# 后者是沿末轴的跨步 reduce，单线程且访存不连续。结果逐像素相同。
+	hot = np.maximum(np.maximum(motion_bgr[:, :, 0], motion_bgr[:, :, 1]), motion_bgr[:, :, 2]) >= thresh
 	if not hot.any():
 		return []
 	k = np.ones((MERGE_KERNEL, MERGE_KERNEL), np.uint8)
 	jointed = cv2.dilate(hot.astype(np.uint8), k)
-	n, lab = cv2.connectedComponents(jointed, connectivity=8)
+	n, lab, stats, _ = cv2.connectedComponentsWithStats(jointed, connectivity=8)
 	proposals = []
 	for i in range(1, n):
-		comp = (lab == i) & hot  # bbox from ORIGINAL hot pixels, not dilation halo
+		# 膨胀只增不减：膨胀域面积不足 min_area 的，原始热像素必然也不足。
+		# 靠这条预筛 + 只在域 bbox 内取像素，避免对每个连通域扫整张 4K
+		# （实测 4K 下 149 个域要 3.0s/帧，其中过 min_area 的只有 15 个）。
+		if stats[i, cv2.CC_STAT_AREA] < min_area:
+			continue
+		bx, by = int(stats[i, cv2.CC_STAT_LEFT]), int(stats[i, cv2.CC_STAT_TOP])
+		bw, bh = int(stats[i, cv2.CC_STAT_WIDTH]), int(stats[i, cv2.CC_STAT_HEIGHT])
+		comp = (lab[by:by + bh, bx:bx + bw] == i) & hot[by:by + bh, bx:bx + bw]
 		ys, xs = np.nonzero(comp)
 		area = int(xs.size)
 		if area < min_area:
 			continue
+		xs, ys = xs + bx, ys + by
 		x1, x2 = int(xs.min()), int(xs.max())
 		y1, y2 = int(ys.min()), int(ys.max())
 		proposals.append({
@@ -65,6 +75,44 @@ def _selftest():
 	assert all(p['area'] >= 8 for p in props)
 	# empty image
 	assert hot_proposals(np.zeros((64, 64, 3), np.uint8)) == []
+
+	# 等价门：与"逐连通域扫全帧"的参考实现逐字段（含浮点 cx/cy）一致。
+	# 快路径按 ROI 取像素 + 用膨胀域面积预筛，两者都不许改变输出。
+	def _reference(img, thresh, min_area):
+		h = img.max(axis=2) >= thresh
+		if not h.any():
+			return []
+		j = cv2.dilate(h.astype(np.uint8), np.ones((MERGE_KERNEL, MERGE_KERNEL), np.uint8))
+		m, lb = cv2.connectedComponents(j, connectivity=8)
+		out = []
+		for i in range(1, m):
+			yy, xx = np.nonzero((lb == i) & h)
+			a = int(xx.size)
+			if a < min_area:
+				continue
+			out.append({'x': int(xx.min()), 'y': int(yy.min()),
+			            'w': int(xx.max()) - int(xx.min()) + 1,
+			            'h': int(yy.max()) - int(yy.min()) + 1,
+			            'cx': float(xx.mean()), 'cy': float(yy.mean()), 'area': a})
+		out.sort(key=lambda p: -p['area'])
+		return out
+
+	rng = np.random.default_rng(0)
+	cases = [(img, 30, 8), (img, 60, 50)]
+	# 多连通域 + 大量小于 min_area 的噪点：预筛路径必须与参考实现同样丢弃它们
+	noisy = np.zeros((300, 400, 3), np.uint8)
+	for _ in range(200):
+		y, x = rng.integers(0, 298), rng.integers(0, 398)
+		noisy[y:y + 2, x:x + 2] = (0, 200, 0)
+	noisy[100:140, 50:120] = (255, 0, 0)
+	noisy[200:260, 300:390] = (0, 0, 255)
+	cases += [(noisy, 60, 50), (noisy, 30, 8)]
+	for _ in range(5):
+		f = (rng.random((120, 160, 3)) * 255).astype(np.uint8)
+		f[rng.random((120, 160, 3)) < 0.97] = 0
+		cases.append((f, 30, 8))
+	for k, (im, th, ma) in enumerate(cases):
+		assert hot_proposals(im, th, ma) == _reference(im, th, ma), f'case {k} 与参考实现不一致'
 	print("ok")
 
 
