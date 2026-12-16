@@ -207,25 +207,43 @@ def gui(project, names):
 			                   text='图像缺失/读取失败 -> 按 k 跳过或 -> 下一条\n' + info)
 			status.config(text=info)
 			return
-		iH, iW = img.shape[:2]
-		x1, y1, x2, y2 = it['box']
-		cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+		h = (1000, 500, 250)[app['zoom']]
 		if app['full']:
 			s = 760 / iW
 			view = cv2.resize(img, (760, max(1, int(iH * s))))
 			b = (x1 * s, y1 * s, x2 * s, y2 * s)
+			o_x, o_y, k = 0, 0, s
 		else:
-			h = 500
 			oy0 = int(max(0, min(cy - h, iH - 2 * h)))
 			ox0 = int(max(0, min(cx - h, iW - 2 * h)))
 			view = img[oy0:min(iH, oy0 + 2 * h), ox0:min(iW, ox0 + 2 * h)]
 			s = 760 / view.shape[1]
 			view = cv2.resize(view, (760, int(view.shape[0] * s)), interpolation=cv2.INTER_NEAREST)
 			b = ((x1 - ox0) * s, (y1 - oy0) * s, (x2 - ox0) * s, (y2 - oy0) * s)
+			o_x, o_y, k = ox0, oy0, s
+		# 自动拉伸对比度: 假彩色拖尾常只有 20~80 灰度, 不拉伸肉眼就是"一片黑"
+		gmax = view.max(axis=2)
+		if (gmax > 0).any():
+			p99 = float(np.percentile(gmax[gmax > 0], 99))
+			if 0 < p99 < 190:
+				view = np.clip(view.astype(np.float32) * (190.0 / p99), 0, 255).astype(np.uint8)
 		view = cv2.cvtColor(view, cv2.COLOR_BGR2RGB)
-		cv2.rectangle(view, (int(max(0, b[0])), int(max(0, b[1]))),
-		              (int(min(759, b[2])), int(min(view.shape[0] - 1, b[3]))), (255, 60, 60), 2)
-		cv2.putText(view, info[:110], (6, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 1, cv2.LINE_AA)
+		# 同帧其它 GT 画白框给画面上下文
+		for r in it['rows']:
+			if abs(r['x1'] - x1) + abs(r['y1'] - y1) + abs(r['x2'] - x2) + abs(r['y2'] - y2) < 8:
+				continue
+			rb = ((r['x1'] - o_x) * k, (r['y1'] - o_y) * k, (r['x2'] - o_x) * k, (r['y2'] - o_y) * k)
+			if -50 < rb[0] < 810 and -50 < rb[1] < 810:
+				cv2.rectangle(view, (int(rb[0]), int(rb[1])), (int(rb[2]), int(rb[3])), (220, 220, 220), 1)
+		bx1, by1 = int(max(0, b[0])), int(max(0, b[1]))
+		bx2, by2 = int(min(759, b[2])), int(min(view.shape[0] - 1, b[3]))
+		cv2.rectangle(view, (bx1, by1), (bx2, by2), (255, 60, 60), 2)
+		mcx, mcy = (bx1 + bx2) // 2, (by1 + by2) // 2
+		cv2.drawMarker(view, (mcx, mcy), (0, 255, 255), cv2.MARKER_CROSS, 26, 1)
+		if bx2 - bx1 < 30 or by2 - by1 < 30:  # 目标太小时外扩黄色导引圈
+			cv2.rectangle(view, (mcx - 70, max(0, mcy - 70)), (mcx + 70, min(view.shape[0] - 1, mcy + 70)), (0, 255, 255), 1)
+		cv2.putText(view, info[:100], (6, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 1, cv2.LINE_AA)
+		cv2.putText(view, "zoom:z  full:f", (6, view.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (160, 160, 160), 1, cv2.LINE_AA)
 		ph = ImageTk.PhotoImage(Image.fromarray(view))
 		canvas.delete('all')
 		canvas.create_image(0, 0, anchor='nw', image=ph)
