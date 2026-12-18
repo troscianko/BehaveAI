@@ -142,6 +142,59 @@ def _reference(gray_seq, strategy, expA, expB, lum_weight, mul, tail, gamma):
 	return out
 
 
+def _tail_bonus_fixture():
+	"""移动点目标：每帧右移 9px、半径 4、亮度 220，背景 0。头在 x=227。"""
+	seq = []
+	for i in range(24):
+		g = np.zeros((256, 256), np.uint8)
+		cv2.circle(g, (20 + i * 9, 128), 4, 220, -1)
+		seq.append(g)
+	return seq
+
+
+def _selftest_tail_bonus():
+	"""尾端定向加亮：红 = 原红 + bonus*max(0, d2-d1)。
+
+	不变量而非硬编码计数：蓝绿不动、白头保住、改动只落在快参考已遗忘的旧段、
+	只变亮不变暗、红饱和像素不增（饱和会把不同帧龄压成同值，损失帧龄分辨力）。
+	"""
+	seq = _tail_bonus_fixture()
+
+	def run(bonus, mul=(6.0, 6.0, 6.0), **kw):
+		r = MotionRenderer(strategy='exponential', expA=0.7, expB=0.85, lum_weight=0.0,
+		                   rgb_multipliers=mul, chromatic_tail_only=False,
+		                   motion_threshold_gamma=0.0, tail_red_bonus=bonus, **kw)
+		out = None
+		for g in seq:
+			out = r.step(g)
+		return out
+
+	base = run(0.0)
+	got = run(12.0)
+	# mul=(1,1,1) 且 lw=gamma=0 时绿通道就是 d1，用它界定"近段"
+	d1 = run(0.0, mul=(1.0, 1.0, 1.0))[:, :, 1]
+	assert np.array_equal(got[:, :, 0], base[:, :, 0]), '蓝通道被改动'
+	assert np.array_equal(got[:, :, 1], base[:, :, 1]), '绿通道被改动'
+	wb = int((base.min(axis=2) >= 200).sum())
+	wg = int((got.min(axis=2) >= 200).sum())
+	assert wb > 0 and wb == wg, f'白头像素数变了 {wb} -> {wg}'
+	ch = np.any(got != base, axis=2)
+	assert ch.any(), '尾端没有任何像素变亮'
+	assert int(d1[ch].max()) <= 16, f'改动越界到近段: d1 max {int(d1[ch].max())}'
+	assert (got[:, :, 2][ch] > base[:, :, 2][ch]).all(), '有像素变暗'
+	sb = int((base[:, :, 2] == 255).sum())
+	sg = int((got[:, :, 2] == 255).sum())
+	assert sb == sg, f'红饱和像素增加 {sb} -> {sg}'
+	# bonus=0 必须与不传该参数的旧行为逐位相同
+	old = MotionRenderer(strategy='exponential', expA=0.7, expB=0.85, lum_weight=0.0,
+	                     rgb_multipliers=(6.0, 6.0, 6.0), chromatic_tail_only=False,
+	                     motion_threshold_gamma=0.0)
+	oo = None
+	for g in seq:
+		oo = old.step(g)
+	assert np.array_equal(oo, base), 'bonus=0 改变了原行为'
+
+
 def _selftest():
 	rng = np.random.default_rng(7)
 	seqs = [
@@ -165,6 +218,7 @@ def _selftest():
 			for gray, want in zip(seq, ref):
 				got = r.step(gray)
 				assert np.array_equal(got, want), f"strip fusion not bitwise equal: {p}"
+	_selftest_tail_bonus()
 	print("ok")
 
 
