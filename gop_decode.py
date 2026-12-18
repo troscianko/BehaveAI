@@ -37,6 +37,35 @@ def _md5(arr):
 	return hashlib.md5(arr.tobytes()).hexdigest()
 
 
+def seek_candidates(pts_ms, k):
+	"""关键帧 PTS 的 seek 候选，按优先级排列；调用方用落点校验挑正确的那个。
+
+	实测两种相反行为：drone500 关键帧 1525 精确 PTS 会解出 1526（需 −1 ms）；
+	bird_0101 关键帧 150 必须用精确 PTS（−1 ms 落到 149）。不能固定偏移。
+	帧间隔≥39 ms，±1 ms 不会越过相邻帧。
+	"""
+	if k == 0 or pts_ms <= 0:
+		return [0.0]
+	return [float(pts_ms), float(pts_ms) - 1.0, float(pts_ms) + 1.0]
+
+
+def seek_to_frame(cap, pts_index, pts_ms, k):
+	"""seek 并校验首帧真索引 == k；返回 (ok, frame)。"""
+	for ms in seek_candidates(pts_ms, k):
+		if not cap.set(cv2.CAP_PROP_POS_MSEC, ms):
+			continue
+		ok, fr = cap.read()
+		if not ok:
+			continue
+		try:
+			got = pts_index.from_msec(cap.get(cv2.CAP_PROP_POS_MSEC))
+		except LookupError:
+			continue
+		if got == k:
+			return True, fr
+	return False, None
+
+
 def _run(cmd):
 	return subprocess.run(cmd, capture_output=True, text=True)
 
@@ -88,7 +117,8 @@ class VideoIndex:
 		self.start_time = float(stream.get('start_time', 0) or 0)
 		self.container_frames = int(stream.get('nb_frames', 0) or 0)
 		order = sorted(range(len(packets)), key=lambda i: packets[i][0])
-		self.pts_ms = [round((packets[i][0] - self.start_time) * 1000) for i in order]
+		# 不取整：PTS 落在毫秒边界外时，取整后的 seek 目标可能越过关键帧落到下一帧
+		self.pts_ms = [(packets[i][0] - self.start_time) * 1000.0 for i in order]
 		self.keyframes = [pos for pos, i in enumerate(order) if packets[i][1]]
 		self.errors = err_lines
 		self.decode_errors = []
@@ -231,20 +261,24 @@ class GopFrameCache:
 			self._cap = cv2.VideoCapture(self.index.path)
 			if not self._cap.isOpened():
 				raise GopDecodeError(f'无法打开 {self.index.path}')
-		target = float(self.index.pts_ms[k])
-		if not self._cap.set(cv2.CAP_PROP_POS_MSEC, target):
-			raise GopDecodeError(f'关键帧 {k} PTS {target} seek 失败')
+		ok, fr = seek_to_frame(self._cap, self.pts_index, self.index.pts_ms[k], k)
 		self.seeks += 1
+		if not ok:
+			raise GopDecodeError(f'关键帧 {k} PTS {self.index.pts_ms[k]} 无法稳定落点')
 		frames = {}
 		for j in range(k2 - k):
-			ok, fr = self._cap.read()
-			if not ok:
-				break
-			ms = self._cap.get(cv2.CAP_PROP_POS_MSEC)
-			got = self.pts_index.from_msec(ms)
-			if got != k + j:
-				raise GopDecodeError(
-					f'GOP@{k} 第 {j} 帧落点错位: POS_MSEC {ms} -> 帧 {got}，应为 {k + j}')
+			if j > 0:
+				ok, fr = self._cap.read()
+				if not ok:
+					break
+				ms = self._cap.get(cv2.CAP_PROP_POS_MSEC)
+				try:
+					got = self.pts_index.from_msec(ms)
+				except LookupError as e:
+					raise GopDecodeError(f'GOP@{k} 第 {j} 帧 PTS 无法查表: {e}') from e
+				if got != k + j:
+					raise GopDecodeError(
+						f'GOP@{k} 第 {j} 帧落点错位: POS_MSEC {ms} -> 帧 {got}，应为 {k + j}')
 			if self.scale != 1.0:
 				fr = cv2.resize(fr, None, fx=self.scale, fy=self.scale)
 			frames[k + j] = fr
@@ -342,7 +376,7 @@ def seek_probe(vi, seek_frame):
 
 def raw_y_probe(vi, frame):
 	"""验证 CONVERT_RGB=0 的 Y 与 cvtColor(BGR2GRAY) 是否逐位相等（T5 前置）。"""
-	ms = float(vi.pts_ms[frame])
+	pi = PtsIndex(vi.pts_ms)
 	cap = cv2.VideoCapture()
 	cap.open(vi.path, cv2.CAP_FFMPEG, [cv2.CAP_PROP_CONVERT_RGB, 0])
 	if not cap.isOpened():
@@ -351,12 +385,10 @@ def raw_y_probe(vi, frame):
 	if not cap.isOpened():
 		print('## YUV 探测: 无法打开')
 		return
-	cap.set(cv2.CAP_PROP_POS_MSEC, ms)
-	ok, y = cap.read()
+	ok, y = seek_to_frame(cap, pi, vi.pts_ms[frame], frame)
 	cap.release()
 	cap = cv2.VideoCapture(vi.path)
-	cap.set(cv2.CAP_PROP_POS_MSEC, ms)
-	ok2, bgr = cap.read()
+	ok2, bgr = seek_to_frame(cap, pi, vi.pts_ms[frame], frame)
 	cap.release()
 	if not ok or not ok2:
 		print('## YUV 探测: 读帧失败')
@@ -510,6 +542,11 @@ def check_all(ini, verbose, audit_stems, limit=0, only=()):
 			lambda: _check_video(video, params, extra, verbose))
 		dt = __import__('time').time() - t0
 		errs = _decode_error_lines(err_text)
+		if not ok and not errs:
+			# 失败点可能早于首个解码报错；整支解码确认后再判 FAIL / fallback
+			errs = check_decode_errors(video)
+			if errs:
+				vi.decode_errors = errs
 		vi.suspect = vi.suspect or bool(errs)
 		if errs:
 			status = 'fallback'
