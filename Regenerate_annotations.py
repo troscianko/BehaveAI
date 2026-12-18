@@ -268,24 +268,21 @@ def generate_base_images(video_path, frame_num, params):
 	if not collected:
 		return None, None
 
-	# Process collected frames to produce diffs for the last frame
-	prev_frames = [None] * 3
-	static_img = None
+	# 只有末帧的 diffs 会进最终配色：中间帧只需推进 EMA 状态，不必算差分/拷贝图像。
+	last = len(collected) - 1
+	prev_frames = None
 	diffs = None
 	gray = None
 
 	for i, f in enumerate(collected):
-		if f is None:
-			continue
-		frame_bgr = f
-		gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+		gray = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY)
 
-		if static_img is None:
-			static_img = frame_bgr.copy()
-			prev_frames = [gray.copy()] * 3
+		if prev_frames is None:
+			prev_frames = [gray] * 3
 			continue
 
-		current_diffs = [cv2.absdiff(prev_frames[j], gray) for j in range(3)]
+		if i == last:
+			diffs = [cv2.absdiff(prev_frames[j], gray) for j in range(3)]
 
 		if params['strategy'] == 'exponential':
 			prev_frames[0] = gray
@@ -296,11 +293,9 @@ def generate_base_images(video_path, frame_num, params):
 			prev_frames[1] = prev_frames[0]
 			prev_frames[0] = gray
 
-		static_img = frame_bgr.copy()
-		diffs = current_diffs
+	static_img = collected[last]
 
 	if diffs is None or gray is None:
-		cap.release()
 		print(f"Insufficient frames to compute diffs for {frame_num} (collected {len(collected)} frames)")
 		return None, None
 
@@ -596,6 +591,61 @@ def _selftest_window():
 	return 0
 
 
+def _selftest_render():
+	"""优化后的渲染循环必须与原逐帧实现逐位一致（含尾端加亮）。"""
+	import tempfile
+	d = tempfile.mkdtemp(prefix='regen_render_')
+	vp = os.path.join(d, 'r.avi')
+	vw = cv2.VideoWriter(vp, cv2.VideoWriter_fourcc(*'MJPG'), 10, (160, 120))
+	for i in range(40):
+		fr = np.full((120, 160, 3), (i * 5) % 256, np.uint8)
+		fr[i % 120, (i * 7) % 160] = (255, 0, 0)
+		vw.write(fr)
+	vw.release()
+
+	params = {
+		'strategy': 'exponential', 'expA': 0.7, 'expB': 0.85,
+		'lum_weight': 1.0, 'rgb_multipliers': [8.0, 6.0, 6.0],
+		'motion_threshold': -1, 'chromatic_tail_only': 'true',
+		'tail_red_bonus': 12.0, 'scale_factor': 1.0,
+		'frame_skip': 0, 'base_frame_window': 5,
+	}
+
+	def ref(col):
+		prev, static, diffs, gray = None, None, None, None
+		for f in col:
+			gray = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY)
+			if prev is None:
+				static = f.copy()
+				prev = [gray.copy()] * 3
+				continue
+			cur = [cv2.absdiff(prev[j], gray) for j in range(3)]
+			prev[0] = gray
+			prev[1] = cv2.addWeighted(prev[1], params['expA'], gray, 1 - params['expA'], 0)
+			prev[2] = cv2.addWeighted(prev[2], params['expB'], gray, 1 - params['expB'], 0)
+			static = f.copy()
+			diffs = cur
+		tb = cv2.subtract(diffs[0], diffs[1])
+		tr = cv2.subtract(diffs[2], diffs[1])
+		tg = cv2.subtract(diffs[1], diffs[0])
+		blue = cv2.addWeighted(gray, params['lum_weight'], tb, params['rgb_multipliers'][2], params['motion_threshold'])
+		green = cv2.addWeighted(gray, params['lum_weight'], tg, params['rgb_multipliers'][1], params['motion_threshold'])
+		red = cv2.addWeighted(gray, params['lum_weight'], tr, params['rgb_multipliers'][0], params['motion_threshold'])
+		red = add_tail_bonus(red, diffs[2], diffs[1], params['tail_red_bonus'])
+		return static, cv2.merge([blue, green, red]).astype(np.uint8)
+
+	for t in (20, 27, 39):
+		col, _ = _collect_window(vp, t, params)
+		rs, rm = ref(col)
+		gs, gm = generate_base_images(vp, t, params)
+		assert gm is not None, f'target {t} 渲染失败'
+		assert np.array_equal(rs, gs), f'target {t} static 不一致'
+		assert np.array_equal(rm, gm), f'target {t} motion 不一致'
+	_seq_close_all()
+	print('ok')
+	return 0
+
+
 def regenerate_annotations(config_path, dry_run=False, align_audit=None, exclude=(), only=None):
 	"""Regenerate motion and static images using parameters & clips_dir from config_path."""
 	params, clips_dir = load_config(config_path)
@@ -687,7 +737,12 @@ def regenerate_annotations(config_path, dry_run=False, align_audit=None, exclude
 	# work 项；generate_base_images 一次就算出 static+motion 两张图，重复跑等于翻倍耗时。
 	# 排序键让这两项必然相邻，单槽 memo 即可命中，把 4078 项的墙钟砍掉约一半。
 	_memo = {}
+	# save_empty_frames 时第一条 work 项已把 static/motion 两张图都写盘，同帧第二条只剩
+	# 重复的灰框与写盘，按 (base_name, split) 整项跳过。
+	frame_done = set()
 	for video_path, frame_num, base_name, split, base_dir, video_name in work:
+		if params['save_empty_frames'] == 'true' and (base_name, split) in frame_done:
+			continue
 		target = align_target(video_name, frame_num, align_audit)
 		if target < 0:
 			print(f"  跳过 {base_name}: 对齐修正后目标帧 {target} < 0")
@@ -722,14 +777,14 @@ def regenerate_annotations(config_path, dry_run=False, align_audit=None, exclude
 		# which label dir (base_dir) triggered this iteration.
 		static_final = None
 		if static_img is not None:
-			static_final = apply_grey_boxes(static_img.copy(), static_mask_boxes)
+			static_final = apply_grey_boxes(static_img, static_mask_boxes)
 			if params.get('motion_blocks_static', 'false') == 'true':
 				static_block_boxes = get_blocking_boxes(motion_label_path, img_w, img_h, oriented=params['oriented'])
 				static_final = apply_blocking_boxes(static_final, static_block_boxes, oriented=params['oriented'])
 
 		motion_final = None
 		if motion_img is not None:
-			motion_final = apply_grey_boxes(motion_img.copy(), motion_mask_boxes)
+			motion_final = apply_grey_boxes(motion_img, motion_mask_boxes)
 			if params.get('static_blocks_motion', 'false') == 'true':
 				static_boxes_for_block = get_blocking_boxes(static_label_path, img_w, img_h, oriented=params['oriented'])
 				motion_final = apply_blocking_boxes(motion_final, static_boxes_for_block, oriented=params['oriented'])
@@ -763,6 +818,8 @@ def regenerate_annotations(config_path, dry_run=False, align_audit=None, exclude
 				cv2.imwrite(motion_img_path, motion_final)
 				print(f"Regenerated motion: {motion_img_path}")
 
+		frame_done.add((base_name, split))
+
 		# -----------------------
 		# Process secondary-crop and orientation-crop datasets (once per unique frame)
 		# -----------------------
@@ -792,7 +849,7 @@ def choose_ini_path_via_dialog():
 
 if __name__ == "__main__":
 	if len(sys.argv) > 1 and sys.argv[1] == '--selftest':
-		sys.exit(_selftest_align() or _selftest_window())
+		sys.exit(_selftest_align() or _selftest_window() or _selftest_render())
 	if len(sys.argv) > 1 and sys.argv[1] == '--probe-video':
 		if len(sys.argv) < 4:
 			print("usage: --probe-video VIDEO --ini INI [--n N]")
