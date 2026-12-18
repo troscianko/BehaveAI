@@ -12,8 +12,15 @@ Usage:
 	python3 motion_render.py --selftest
 	from motion_render import MotionRenderer
 	MotionRenderer(strategy, expA, expB, lum_weight, rgb_multipliers,
-	               chromatic_tail_only, motion_threshold_gamma, strip_rows=256)
+	               chromatic_tail_only, motion_threshold_gamma, strip_rows=256,
+	               tail_red_bonus=0.0)
 	motion_bgr = r.step(gray)   # gray: uint8 HW frame, stateful EMA inside
+
+tail_red_bonus>0 adds bonus*max(0, d2-d1) to the red channel only: d2-d1 is
+positive solely where the fast reference has forgotten but the slow one still
+remembers, so the far tail brightens while the white head and near trail stay
+byte-identical. Raising rgb_multipliers[0] instead tints the whole trail and
+pushes red into saturation, collapsing distinct frame ages onto one value.
 """
 import argparse
 import concurrent.futures
@@ -33,7 +40,8 @@ class MotionRenderer:
 
 	def __init__(self, strategy='exponential', expA=0.7, expB=0.85, lum_weight=0.0,
 	             rgb_multipliers=(6.0, 6.0, 6.0), chromatic_tail_only=True,
-	             motion_threshold_gamma=0.0, strip_rows=256, parallel=0):
+	             motion_threshold_gamma=0.0, strip_rows=256, parallel=0,
+	             tail_red_bonus=0.0):
 		self.strategy = strategy
 		self.expA = float(expA)
 		self.expB = float(expB)
@@ -43,6 +51,7 @@ class MotionRenderer:
 		self.mul = [float(x) for x in rgb_multipliers]
 		self.tail_only = chromatic_tail_only
 		self.gamma = float(motion_threshold_gamma)
+		self.tb_gain = float(tail_red_bonus)
 		self.strip = int(strip_rows)
 		self.parallel = int(parallel)
 		self.pool = None
@@ -82,6 +91,9 @@ class MotionRenderer:
 			blue = cv2.addWeighted(gr, lw, d0, m[2], g)
 			green = cv2.addWeighted(gr, lw, d1, m[1], g)
 			red = cv2.addWeighted(gr, lw, d2, m[0], g)
+		if self.tb_gain:
+			# d2-d1 只在快参考已遗忘、慢参考仍记得的旧段为正，故只提尾端不动白头
+			red = cv2.add(red, cv2.convertScaleAbs(cv2.subtract(d2, d1), alpha=self.tb_gain))
 		cv2.merge((blue, green, red), dst=out[s])
 
 	def step(self, gray):
@@ -109,7 +121,7 @@ class MotionRenderer:
 		return out
 
 
-def _reference(gray_seq, strategy, expA, expB, lum_weight, mul, tail, gamma):
+def _reference(gray_seq, strategy, expA, expB, lum_weight, mul, tail, gamma, tb_gain=0.0):
 	"""The original inline chain, kept as the bitwise oracle."""
 	prev = None
 	out = []
@@ -138,6 +150,8 @@ def _reference(gray_seq, strategy, expA, expB, lum_weight, mul, tail, gamma):
 			b = cv2.addWeighted(gray, lum_weight, diffs[0], mul[2], gamma)
 			g2 = cv2.addWeighted(gray, lum_weight, diffs[1], mul[1], gamma)
 			r = cv2.addWeighted(gray, lum_weight, diffs[2], mul[0], gamma)
+		if tb_gain:
+			r = cv2.add(r, cv2.convertScaleAbs(cv2.subtract(diffs[2], diffs[1]), alpha=tb_gain))
 		out.append(cv2.merge((b, g2, r)).astype(np.uint8))
 	return out
 
@@ -206,15 +220,16 @@ def _selftest():
 	]
 	params = [
 		dict(strategy='exponential', expA=0.7, expB=0.85, lum_weight=0.0, mul=(6, 6, 6), tail=True, gamma=0.0),
-		dict(strategy='exponential', expA=0.5, expB=0.7, lum_weight=0.5, mul=(4.0, 4.0, 4.0), tail=False, gamma=-10.0),
-		dict(strategy='sequential', expA=0.3, expB=0.9, lum_weight=0.2, mul=(6, 3, 8), tail=True, gamma=-30.0),
+		dict(strategy='exponential', expA=0.5, expB=0.7, lum_weight=0.5, mul=(4.0, 4.0, 4.0), tail=False, gamma=-10.0, tb=12.0),
+		dict(strategy='sequential', expA=0.3, expB=0.9, lum_weight=0.2, mul=(6, 3, 8), tail=True, gamma=-30.0, tb=24.0),
 	]
 	for seq in seqs:
 		for p in params:
 			ref = _reference(seq, p['strategy'], p['expA'], p['expB'], p['lum_weight'],
-			                 p['mul'], p['tail'], p['gamma'])
+			                 p['mul'], p['tail'], p['gamma'], p.get('tb', 0.0))
 			r = MotionRenderer(p['strategy'], p['expA'], p['expB'], p['lum_weight'],
-			                   p['mul'], p['tail'], p['gamma'], strip_rows=128)
+			                   p['mul'], p['tail'], p['gamma'], strip_rows=128,
+			                   tail_red_bonus=p.get('tb', 0.0))
 			for gray, want in zip(seq, ref):
 				got = r.step(gray)
 				assert np.array_equal(got, want), f"strip fusion not bitwise equal: {p}"
