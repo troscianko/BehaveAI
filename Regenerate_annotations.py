@@ -121,6 +121,49 @@ def load_config(config_path):
 
 _SEQ = {}  # video_path -> [cap, next_frame_ptr, deque(已解出的原始帧，索引 ptr-len..ptr-1)]
 _SEQ_STATS = {'reads': 0}  # 解码帧计数：窗口重叠时若每帧都从 0 重解，此数会随帧号线性涨
+_GOP = {'cache': {}, 'disabled': {}}  # GOP 快路径：video_path -> (VideoIndex, GopFrameCache) / 禁用原因
+
+
+def _gop_fast_collect(video_path, frame_num, params):
+	"""GOP 快路径（--gop-fast）。返回 (collected, total_frames)；不可用返回 None。
+
+	坏流的 seek 解码无法复现顺序解码（解码器报 RPS/POC 错误），必须整支禁用并
+	回退顺序路径（docs/plans/2026-12-18-gop-decode-cache-plan.md §8.3）。
+	"""
+	import gop_decode
+	if video_path in _GOP['disabled']:
+		return None
+	ent = _GOP['cache'].get(video_path)
+	if ent is None:
+		try:
+			vi = gop_decode.probe_video(video_path, check_errors=True)
+		except Exception as e:
+			_GOP['disabled'][video_path] = f'probe: {e}'
+			print(f"  GOP 快路径禁用 {os.path.basename(video_path)}: {e}")
+			return None
+		if vi.suspect or vi.decode_errors:
+			_GOP['disabled'][video_path] = 'decoder-errors'
+			print(f"  GOP 快路径禁用 {os.path.basename(video_path)}: 解码器报错 "
+			      f"{len(vi.decode_errors)} 条，走顺序兜底")
+			return None
+		ent = (vi, gop_decode.GopFrameCache(vi, params.get('scale_factor', 1.0)))
+		_GOP['cache'][video_path] = ent
+	vi, cache = ent
+	try:
+		got = cache.collect_window(frame_num, params)
+	except gop_decode.GopDecodeError as e:
+		_GOP['disabled'][video_path] = f'gop: {e}'
+		cache.release()
+		_GOP['cache'].pop(video_path, None)
+		print(f"  GOP 快路径禁用 {os.path.basename(video_path)}: {e}")
+		return None
+	return got, vi.container_frames or vi.n_frames
+
+
+def _gop_fast_close_all():
+	for _, cache in _GOP['cache'].values():
+		cache.release()
+	_GOP['cache'].clear()
 
 
 def _seq_cap(video_path):
@@ -157,7 +200,13 @@ def _collect_window(video_path, frame_num, params):
 	相邻标注帧的取窗大量重叠（窗口 20、帧间距 1–4），故保留最近 span 个已解出的帧，
 	只有目标回跳到缓存之外才 set(0) 重来。旧实现每个目标都从 0 重解，总解码量随
 	帧号线性涨（4K 实测 ~20 s/帧，整批要 7 小时以上）。
+
+	params['gop_fast'] 为真时先走 GOP 快路径；任何失败/坏流自动回退下面的顺序解码。
 	"""
+	if params.get('gop_fast'):
+		fast = _gop_fast_collect(video_path, frame_num, params)
+		if fast is not None:
+			return fast
 	ent = _seq_cap(video_path)
 	if ent is None:
 		print(f"Error opening video: {video_path}")
@@ -658,10 +707,59 @@ def _selftest_render():
 	return 0
 
 
+def _selftest_gop_fast():
+	"""--gop-fast 必须与顺序取窗逐位一致；禁用/失败后自动回退顺序路径。"""
+	import tempfile
+	d = tempfile.mkdtemp(prefix='regen_gop_')
+	vp = os.path.join(d, 'g.avi')
+	vw = cv2.VideoWriter(vp, cv2.VideoWriter_fourcc(*'MJPG'), 10, (160, 120))
+	for i in range(80):
+		fr = np.full((120, 160, 3), (i * 7) % 256, np.uint8)
+		fr[0, 0] = (i, (i * 3) % 256, (i * 5) % 256)
+		vw.write(fr)
+	vw.release()
+
+	cap = cv2.VideoCapture(vp)
+	ref = []
+	ok, fr = cap.read()
+	while ok:
+		ref.append(fr)
+		ok, fr = cap.read()
+	cap.release()
+	assert len(ref) == 80
+
+	params = {'frame_skip': 0, 'base_frame_window': 5, 'scale_factor': 1.0, 'gop_fast': True}
+	_GOP['cache'].clear()
+	_GOP['disabled'].clear()
+	for t in (30, 37, 45):
+		col, _ = _collect_window(vp, t, params)
+		assert col is not None and len(col) == 5, f'target {t} 取窗失败'
+		for k, f in enumerate(col):
+			assert np.array_equal(f, ref[t - 4 + k]), f'target {t} 第 {k} 帧不符'
+	assert vp in _GOP['cache'], 'GOP 快路径未生效'
+
+	# 坏流/失败后必须回退顺序路径且结果不变
+	_GOP['cache'][vp][1].release()
+	_GOP['cache'].clear()
+	_GOP['disabled'][vp] = 'selftest'
+	for t in (40, 60):
+		col, _ = _collect_window(vp, t, params)
+		assert col is not None and len(col) == 5, f'回退 target {t} 取窗失败'
+		for k, f in enumerate(col):
+			assert np.array_equal(f, ref[t - 4 + k]), f'回退 target {t} 第 {k} 帧不符'
+
+	_GOP['disabled'].clear()
+	_gop_fast_close_all()
+	_seq_close_all()
+	print('ok')
+	return 0
+
+
 def regenerate_annotations(config_path, dry_run=False, align_audit=None, exclude=(), only=None,
-                           other_as_n=None):
+                           other_as_n=None, gop_fast=False):
 	"""Regenerate motion and static images using parameters & clips_dir from config_path."""
 	params, clips_dir = load_config(config_path)
+	params['gop_fast'] = bool(gop_fast)
 
 	# Ensure we operate with project_dir as cwd to keep relative paths consistent
 	project_dir = os.path.dirname(os.path.abspath(config_path))
@@ -742,6 +840,7 @@ def regenerate_annotations(config_path, dry_run=False, align_audit=None, exclude
 		print(f"  帧号非整数: {b}")
 	if dry_run:
 		_seq_close_all()
+		_gop_fast_close_all()
 		print("dry-run: 未写任何文件")
 		return
 
@@ -843,6 +942,7 @@ def regenerate_annotations(config_path, dry_run=False, align_audit=None, exclude
 										static_final, motion_final, params)
 
 	_seq_close_all()
+	_gop_fast_close_all()
 	print("Regeneration loop complete.")
 
 
@@ -862,7 +962,7 @@ def choose_ini_path_via_dialog():
 
 if __name__ == "__main__":
 	if len(sys.argv) > 1 and sys.argv[1] == '--selftest':
-		sys.exit(_selftest_align() or _selftest_window() or _selftest_render())
+		sys.exit(_selftest_align() or _selftest_window() or _selftest_render() or _selftest_gop_fast())
 	if len(sys.argv) > 1 and sys.argv[1] == '--probe-video':
 		if len(sys.argv) < 4:
 			print("usage: --probe-video VIDEO --ini INI [--n N]")
@@ -911,8 +1011,12 @@ if __name__ == "__main__":
 	if '--other-as-n' in sys.argv:
 		_other_as_n = {s.strip() for s in sys.argv[sys.argv.index('--other-as-n') + 1].split(',') if s.strip()}
 		print(f"other 按 N 处理的前缀: {sorted(_other_as_n)}")
+	_gop_fast = '--gop-fast' in sys.argv
+	if _gop_fast:
+		print("GOP 快路径: 开（坏流/解码失败自动回退顺序路径）")
 	start_t = time.time()
 	regenerate_annotations(config_path, dry_run='--dry-run' in sys.argv,
-	                        align_audit=_audit, exclude=_excl, only=_only, other_as_n=_other_as_n)
+	                        align_audit=_audit, exclude=_excl, only=_only, other_as_n=_other_as_n,
+	                        gop_fast=_gop_fast)
 	elapsed = time.time() - start_t
 	print(f"Regeneration complete! Elapsed {elapsed:.1f} s")
