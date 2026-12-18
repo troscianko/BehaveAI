@@ -37,6 +37,15 @@ def resolve_video_label(stem, aliases):
 	return aliases.get(stem, stem)
 
 
+def reverse_aliases(aliases):
+	"""{现文件名: GT前缀} -> {GT前缀: 现文件名}。
+
+	Regenerate 从 GT 文件名拿到的是前缀，要反过来找视频文件。parse_aliases 已拒绝
+	两个现名共用一个前缀，故这里不会撞键。
+	"""
+	return {v: k for k, v in aliases.items()}
+
+
 def unmatched_targets(aliases, known_prefixes):
 	"""目标前缀在 GT 里一帧都没有的，列出来供启动告警（多半是笔误）。"""
 	return sorted({v for v in aliases.values() if v not in known_prefixes})
@@ -80,6 +89,12 @@ def _selftest():
 	a = parse_aliases('n1:has_gt, n2:no_gt')
 	assert unmatched_targets(a, {'has_gt', 'other'}) == ['no_gt']
 	assert unmatched_targets(a, {'has_gt', 'no_gt'}) == []
+	# V7 反查表：GT 前缀 -> 现文件名。Regenerate 拿 GT 前缀找视频文件用。
+	# parse_aliases 已拒绝"两名共用一前缀"，故反查良定义、不会撞键。
+	a = parse_aliases('drone200_x_0103:200m_drone+bird, new_b:old_b')
+	assert reverse_aliases(a) == {'200m_drone+bird': 'drone200_x_0103', 'old_b': 'new_b'}
+	assert reverse_aliases({}) == {}
+	assert reverse_aliases(parse_aliases(None)) == {}
 	print('ok')
 	return 0
 

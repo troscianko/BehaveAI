@@ -23,6 +23,7 @@ import time
 from collections import deque
 import box_geometry as bg
 from motion_render import add_tail_bonus
+import video_alias
 
 # optional GUI prompt if INI not supplied
 try:
@@ -70,6 +71,7 @@ def load_config(config_path):
 		params['lum_weight'] = float(config['DEFAULT'].get('lum_weight', '0.7'))
 		params['rgb_multipliers'] = [float(x) for x in config['DEFAULT'].get('rgb_multipliers', '2,2,2').split(',')]
 		params['tail_red_bonus'] = float(config['DEFAULT'].get('tail_red_bonus', '0'))
+		params['video_aliases'] = video_alias.parse_aliases(config['DEFAULT'].get('video_label_aliases', ''))
 		params['frame_skip'] = int(config['DEFAULT'].get('frame_skip', '0'))
 		params['motion_threshold'] = -1 * int(config['DEFAULT'].get('motion_threshold', '0'))
 		params['motion_blocks_static'] = config['DEFAULT'].get('motion_blocks_static', 'false').lower()
@@ -484,7 +486,7 @@ def regenerate_crops_for_frame(video_label, frame_num, img_w, img_h, static_labe
 # Main regeneration function
 # -----------------------
 
-def regenerate_annotations(config_path):
+def regenerate_annotations(config_path, dry_run=False):
 	"""Regenerate motion and static images using parameters & clips_dir from config_path."""
 	params, clips_dir = load_config(config_path)
 
@@ -523,28 +525,47 @@ def regenerate_annotations(config_path):
 	# once via annot_static/labels) - crop/orientation regeneration only needs to run once per frame
 	processed_crop_frames = set()
 
-	# process each unique frame
-	for base_name, split, base_dir in sorted(base_names):
+	# GT 文件名主键是 <GT前缀>_<帧号>，而视频文件名可能被改过；反查回现文件名再找视频。
+	rev = video_alias.reverse_aliases(params['video_aliases'])
+	work, unresolved, badname = [], {}, []
+	for base_name, split, base_dir in base_names:
 		parts = base_name.split('_')
 		try:
 			frame_num = int(parts[-1])
 		except ValueError:
-			print(f"Skipping {base_name}: trailing token is not an integer")
+			badname.append(base_name)
 			continue
-		video_name = '_'.join(parts[:-1])
-
-		# find video in clips_dir
+		gt_prefix = '_'.join(parts[:-1])
+		stem = rev.get(gt_prefix, gt_prefix)
 		video_path = None
 		for ext in exts:
-			test_path = os.path.join(clips_dir, video_name + ext)
+			test_path = os.path.join(clips_dir, stem + ext)
 			if os.path.exists(test_path):
 				video_path = test_path
 				break
-
-		if not video_path:
-			print(f"Video not found for {base_name}: looking in {clips_dir} for files named {video_name}.*")
+		if video_path is None:
+			unresolved.setdefault(gt_prefix, [stem, 0])[1] += 1
 			continue
+		work.append((video_path, frame_num, base_name, split, base_dir, gt_prefix))
 
+	# 顺序推进解码要求同一视频内帧号递增。原来的 sorted(base_names) 按字符串排，
+	# _100 < _1000 < _20，会让指针反复回退重解码。
+	work.sort(key=lambda t: (t[0], t[1], t[3], t[4]))
+	print(f"可解析 {len(work)} 帧 / 无法解析 {sum(v[1] for v in unresolved.values())} 帧"
+	      f" / 帧号非整数 {len(badname)} 帧")
+	if unresolved:
+		print("无法解析的前缀（GT前缀 -> 找过的文件名, 帧数）：")
+		for k, (stem, cnt) in sorted(unresolved.items(), key=lambda kv: -kv[1][1]):
+			print(f"  {k} -> {stem}.*  {cnt} 帧")
+	for b in badname:
+		print(f"  帧号非整数: {b}")
+	if dry_run:
+		_seq_close_all()
+		print("dry-run: 未写任何文件")
+		return
+
+	# process each unique frame
+	for video_path, frame_num, base_name, split, base_dir, video_name in work:
 		static_img, motion_img = generate_base_images(video_path, frame_num, params)
 		if static_img is None and motion_img is None:
 			print(f"  Could not generate images for {base_name}")
@@ -667,6 +688,6 @@ if __name__ == "__main__":
 
 	# Run regeneration
 	start_t = time.time()
-	regenerate_annotations(config_path)
+	regenerate_annotations(config_path, dry_run='--dry-run' in sys.argv)
 	elapsed = time.time() - start_t
 	print(f"Regeneration complete! Elapsed {elapsed:.1f} s")
