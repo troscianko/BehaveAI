@@ -1391,7 +1391,7 @@ def _selftest_multiwin_caliber(names):
 # ---------------- Tk UI ----------------
 
 PANEL_W = 560
-HELP = ('鼠标移到框上=选中（移开保持）  右键=菜单\n'
+HELP = ('鼠标移到框上=选中（移开保持）  右键=直接删框（同 Annotate）\n'
         '左键拖拽=补框（类别见侧栏）  单击=选中\n'
         'd/Delete 删框   1 drone   2 bird   u 撤回\n'
         '无选中时 1/2 = 切换待画类别\n'
@@ -1539,7 +1539,7 @@ def gui(args, cfg, drive=None):
 
 	app = {'page': start, 'mode': args.contrast, 'sel': None, 'hover': None,
 	       'draw_cls': 0, 'drag': None}
-	state = {'imgs': [], 'cache': {}, 'photos': [], 'items': [], 'dims': {}}
+	state = {'imgs': [], 'cache': {}, 'photos': [], 'items': [], 'dims': {}, 'cross': []}
 
 	header = tk.Label(root, anchor='w', font=('Monospace', 12), bg='#181818', fg='#e0e0e0',
 	                  text=f'  {len(wins)} 扇窗 / {len(pages)} 页 / 每页 {COLS * ROWS} 格 {CELL}px'
@@ -1652,6 +1652,9 @@ def gui(args, cfg, drive=None):
 			ph = ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(cell_img(i), cv2.COLOR_BGR2RGB)))
 			state['photos'][i] = ph
 			state['items'].append(canvas.create_image(c * CELL, r * CELL, anchor='nw', image=ph))
+		# 画框辅助线：canvas 叠加层，跟随光标只更新坐标，不重渲染图像
+		state['cross'] = [canvas.create_line(0, 0, 0, 0, fill='white', width=1, state='hidden'),
+		                  canvas.create_line(0, 0, 0, 0, fill='white', width=1, state='hidden')]
 		refresh_panel()
 		lo = app['page'] * COLS * ROWS + 1
 		hi = lo + len(page) - 1
@@ -1664,7 +1667,21 @@ def gui(args, cfg, drive=None):
 				put_cell(i)
 		refresh_panel()
 
+	def update_cross(x, y):
+		ci = cell_at(x, y)
+		if ci is None or not state['cross']:
+			for it in state['cross']:
+				canvas.itemconfig(it, state='hidden')
+			return
+		c, r = ci % COLS, ci // COLS
+		v, h = state['cross']
+		canvas.coords(v, x, r * CELL, x, (r + 1) * CELL)
+		canvas.coords(h, c * CELL, y, (c + 1) * CELL, y)
+		canvas.itemconfig(v, state='normal')
+		canvas.itemconfig(h, state='normal')
+
 	def on_motion(e):
+		update_cross(e.x, e.y)
 		c, r = e.x // CELL, e.y // CELL
 		if not (0 <= c < COLS and 0 <= r < ROWS):
 			return
@@ -1731,6 +1748,7 @@ def gui(args, cfg, drive=None):
 		d = app['drag']
 		if not d:
 			return
+		update_cross(e.x, e.y)
 		ci = cell_at(e.x, e.y)
 		if ci != d['cell']:
 			return
@@ -1781,17 +1799,16 @@ def gui(args, cfg, drive=None):
 		refresh(range(len(page)))
 		say(f'对比度档位：{app["mode"]}（gamma 抬暗部 / strong 再按 p99.9 归一 / raw 原图）')
 
-	def popup(e):
-		on_motion(e)
-		if not app['sel']:
+	def on_right_click(e):
+		ci = cell_at(e.x, e.y)
+		if ci is None:
 			return
-		m = tk.Menu(root, tearoff=0)
-		m.add_command(label='删除框 (d)', command=do_delete)
-		for i, n in enumerate(cfg['motion_classes']):
-			m.add_command(label=f'改为 {n} ({i + 1})', command=lambda i=i: do_relabel(i))
-		m.add_separator()
-		m.add_command(label='撤回上一步 (u)', command=do_undo)
-		m.tk_popup(e.x_root, e.y_root)
+		k = 640.0 / CELL
+		bi = hit_test(page[ci]['boxes'], (e.x % CELL) * k, (e.y % CELL) * k)
+		if bi is None:
+			return say('右键处没有框（右键=直接删框，同 Annotate）')
+		app['sel'] = (ci, bi)
+		do_delete()
 
 	def reload_all(_e=None):
 		nonlocal wins, man, models, pages
@@ -1830,7 +1847,8 @@ def gui(args, cfg, drive=None):
 	canvas.bind('<ButtonPress-1>', on_press)
 	canvas.bind('<B1-Motion>', on_drag)
 	canvas.bind('<ButtonRelease-1>', on_release)
-	canvas.bind('<Button-3>', popup)
+	canvas.bind('<Leave>', lambda e: update_cross(-1, -1))
+	canvas.bind('<Button-3>', on_right_click)
 	for txt, cmd in (('删除框 (d)', do_delete), ('撤回 (u)', do_undo)):
 		tk.Button(btns, text=txt, command=cmd, width=12).pack(side='left', padx=2, pady=2)
 	for i, n in enumerate(cfg['motion_classes'][:4]):
@@ -1846,7 +1864,7 @@ def gui(args, cfg, drive=None):
 	if drive:
 		root.after(400, lambda: drive({'root': root, 'canvas': canvas, 'app': app, 'ed': ed,
 		                               'page': lambda: page, 'cell': CELL, 'cols': COLS,
-		                               'rows': ROWS, 'models': models}))
+		                               'rows': ROWS, 'models': models, 'state': state}))
 	root.mainloop()
 	save_progress()
 	print(f'复核结束：改动 {ed.edits} 笔，账本 {ed.ledger}，进度 {prog_path}')
@@ -1872,6 +1890,30 @@ def _drive_script(h):
 
 		hover()
 		assert app['sel'] == (ci, 0), ('悬停未选中', app['sel'])
+		# 画框辅助线：悬停显示一横一竖并过光标；离开画布隐藏
+		cross = h['state']['cross']
+		assert len(cross) == 2 and all(canvas.itemcget(it, 'state') == 'normal' for it in cross), cross
+		vx, hy = canvas.coords(cross[0]), canvas.coords(cross[1])
+		assert vx[0] == vx[2] == x and hy[1] == hy[3] == y, ('辅助线未过光标', vx, hy, x, y)
+		canvas.event_generate('<Leave>')
+		root.update()
+		assert all(canvas.itemcget(it, 'state') == 'hidden' for it in cross), '离开画布未隐藏辅助线'
+		hover()
+		# 右键直接删框（同 Annotate）：光标下的框即删，u 撤回三处逐字节
+		gtR = open(w['gt_path']).read() if w['gt_path'] else None
+		cropR, manR = open(w['label_path']).read(), open(ed.man_path).read()
+		nbR = len(w['boxes'])
+		canvas.event_generate('<Button-3>', x=x, y=y)
+		root.update()
+		assert ed.edits == 1 and len(w['boxes']) == nbR - 1, ('右键未删框', ed.edits, w['boxes'])
+		assert open(w['label_path']).read() != cropR, '右键删框未写窗 txt'
+		root.event_generate('u')
+		root.update()
+		assert ed.edits == 0 and len(w['boxes']) == nbR, '右键删框撤回失败'
+		assert open(w['label_path']).read() == cropR and open(ed.man_path).read() == manR
+		if gtR is not None:
+			assert open(w['gt_path']).read() == gtR
+		hover()
 		gt0 = open(w['gt_path']).read() if w['gt_path'] else None
 		crop0 = open(w['label_path']).read()
 		man0 = open(ed.man_path).read()
