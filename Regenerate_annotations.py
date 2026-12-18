@@ -506,7 +506,7 @@ def load_align_audit(path):
 	return out
 
 
-def align_target(gt_prefix, frame_num, audit):
+def align_target(gt_prefix, frame_num, audit, other_as_n=None):
 	"""既有标签描述的是旧 seek 路径末帧的画面。审计说偏 −1 的帧取 N−1 窗，
 	使重渲染的新图与既有标签仍描述同一画面（GT 不动）。
 
@@ -515,6 +515,10 @@ def align_target(gt_prefix, frame_num, audit):
 
 	audit 为 None 表示不做对齐修正。缺该帧或判定不明必须响亮失败，
 	绝不静默按 N 取——那会让图与标签错配一帧。
+
+	other_as_n：允许把 'other' 按 N 处理的前缀集合。仅用于坏流
+	（bird_20260610145113980_0101）：md5 不等来自解码像素差异而非换帧，
+	53/53 静态图最佳匹配 N。
 	"""
 	if audit is None:
 		return frame_num
@@ -526,6 +530,8 @@ def align_target(gt_prefix, frame_num, audit):
 		return frame_num
 	if v == 'off-1':
 		return frame_num - 1
+	if v == 'other' and other_as_n and gt_prefix in other_as_n:
+		return frame_num
 	raise ValueError(f'{gt_prefix}_{frame_num} 审计判定 {v!r}，无法确定实际画面帧')
 
 
@@ -544,6 +550,12 @@ def _selftest_align():
 		align_target('v', 50, a)
 		raise AssertionError('审计缺该帧应拒绝，不得静默按 N 取')
 	except KeyError:
+		pass
+	assert align_target('v', 30, a, {'v'}) == 30, 'other_as_n 内应把 other 按 N 处理'
+	try:
+		align_target('v', 30, a, {'w'})
+		raise AssertionError('不在 other_as_n 的 other 仍应拒绝')
+	except ValueError:
 		pass
 	print('ok')
 	return 0
@@ -646,7 +658,8 @@ def _selftest_render():
 	return 0
 
 
-def regenerate_annotations(config_path, dry_run=False, align_audit=None, exclude=(), only=None):
+def regenerate_annotations(config_path, dry_run=False, align_audit=None, exclude=(), only=None,
+                           other_as_n=None):
 	"""Regenerate motion and static images using parameters & clips_dir from config_path."""
 	params, clips_dir = load_config(config_path)
 
@@ -743,7 +756,7 @@ def regenerate_annotations(config_path, dry_run=False, align_audit=None, exclude
 	for video_path, frame_num, base_name, split, base_dir, video_name in work:
 		if params['save_empty_frames'] == 'true' and (base_name, split) in frame_done:
 			continue
-		target = align_target(video_name, frame_num, align_audit)
+		target = align_target(video_name, frame_num, align_audit, other_as_n)
 		if target < 0:
 			print(f"  跳过 {base_name}: 对齐修正后目标帧 {target} < 0")
 			continue
@@ -894,8 +907,12 @@ if __name__ == "__main__":
 	if '--only' in sys.argv:
 		_only = {s.strip() for s in sys.argv[sys.argv.index('--only') + 1].split(',') if s.strip()}
 		print(f"只处理前缀: {sorted(_only)}")
+	_other_as_n = set()
+	if '--other-as-n' in sys.argv:
+		_other_as_n = {s.strip() for s in sys.argv[sys.argv.index('--other-as-n') + 1].split(',') if s.strip()}
+		print(f"other 按 N 处理的前缀: {sorted(_other_as_n)}")
 	start_t = time.time()
 	regenerate_annotations(config_path, dry_run='--dry-run' in sys.argv,
-	                        align_audit=_audit, exclude=_excl, only=_only)
+	                        align_audit=_audit, exclude=_excl, only=_only, other_as_n=_other_as_n)
 	elapsed = time.time() - start_t
 	print(f"Regeneration complete! Elapsed {elapsed:.1f} s")
