@@ -17,6 +17,7 @@ import cv2
 import os
 import numpy as np
 import configparser
+import csv
 import glob
 import sys
 import time
@@ -486,7 +487,65 @@ def regenerate_crops_for_frame(video_label, frame_num, img_w, img_h, static_labe
 # Main regeneration function
 # -----------------------
 
-def regenerate_annotations(config_path, dry_run=False):
+def load_align_audit(path):
+	"""读 qc_frame_align.py 的 TSV -> {(GT前缀, 帧号): 判定}。表头不符即拒绝。"""
+	out = {}
+	with open(path, newline='', encoding='utf-8') as f:
+		r = csv.reader(f, delimiter='\t')
+		head = next(r, None)
+		if head != ['gt_prefix', 'video_stem', 'frame', 'split', 'verdict']:
+			raise ValueError(f'{path} 表头不是 qc_frame_align 的格式: {head!r}')
+		for row in r:
+			out[(row[0], int(row[2]))] = row[4]
+	if not out:
+		raise ValueError(f'{path} 审计表为空')
+	return out
+
+
+def align_target(gt_prefix, frame_num, audit):
+	"""既有标签描述的是旧 seek 路径末帧的画面。审计说偏 −1 的帧取 N−1 窗，
+	使重渲染的新图与既有标签仍描述同一画面（GT 不动）。
+
+	旧路径 seek 到 N−19 却落在 N−20，读 20 帧 ⇒ 窗 = N−20..N−1。
+	新顺序路径取 target=N−1 ⇒ start=N−20 ⇒ 同一个窗，逐帧相同。
+
+	audit 为 None 表示不做对齐修正。缺该帧或判定不明必须响亮失败，
+	绝不静默按 N 取——那会让图与标签错配一帧。
+	"""
+	if audit is None:
+		return frame_num
+	key = (gt_prefix, frame_num)
+	if key not in audit:
+		raise KeyError(f'{gt_prefix}_{frame_num} 不在对齐审计里；先跑 qc_frame_align.py 覆盖该帧')
+	v = audit[key]
+	if v == 'ok':
+		return frame_num
+	if v == 'off-1':
+		return frame_num - 1
+	raise ValueError(f'{gt_prefix}_{frame_num} 审计判定 {v!r}，无法确定实际画面帧')
+
+
+def _selftest_align():
+	a = {('v', 10): 'ok', ('v', 20): 'off-1', ('v', 30): 'other', ('v', 40): 'unknown'}
+	assert align_target('v', 10, a) == 10
+	assert align_target('v', 20, a) == 19
+	assert align_target('v', 99, None) == 99
+	for n in (30, 40):
+		try:
+			align_target('v', n, a)
+			raise AssertionError(f'判定不明应拒绝: {n}')
+		except ValueError:
+			pass
+	try:
+		align_target('v', 50, a)
+		raise AssertionError('审计缺该帧应拒绝，不得静默按 N 取')
+	except KeyError:
+		pass
+	print('ok')
+	return 0
+
+
+def regenerate_annotations(config_path, dry_run=False, align_audit=None):
 	"""Regenerate motion and static images using parameters & clips_dir from config_path."""
 	params, clips_dir = load_config(config_path)
 
@@ -566,7 +625,11 @@ def regenerate_annotations(config_path, dry_run=False):
 
 	# process each unique frame
 	for video_path, frame_num, base_name, split, base_dir, video_name in work:
-		static_img, motion_img = generate_base_images(video_path, frame_num, params)
+		target = align_target(video_name, frame_num, align_audit)
+		if target < 0:
+			print(f"  跳过 {base_name}: 对齐修正后目标帧 {target} < 0")
+			continue
+		static_img, motion_img = generate_base_images(video_path, target, params)
 		if static_img is None and motion_img is None:
 			print(f"  Could not generate images for {base_name}")
 			continue
@@ -659,6 +722,8 @@ def choose_ini_path_via_dialog():
 	return path
 
 if __name__ == "__main__":
+	if len(sys.argv) > 1 and sys.argv[1] == '--selftest':
+		sys.exit(_selftest_align())
 	if len(sys.argv) > 1 and sys.argv[1] == '--probe-video':
 		if len(sys.argv) < 4:
 			print("usage: --probe-video VIDEO --ini INI [--n N]")
@@ -687,7 +752,14 @@ if __name__ == "__main__":
 		sys.exit(1)
 
 	# Run regeneration
+	_audit = None
+	if '--align-audit' in sys.argv:
+		_audit = load_align_audit(os.path.abspath(sys.argv[sys.argv.index('--align-audit') + 1]))
+		print(f"对齐审计: {len(_audit)} 帧（off-1 帧取 N-1 窗，保持图与既有标签同画面）")
+	else:
+		print("警告: 未给 --align-audit，按标称帧号取窗；"
+		      "既有标签若偏 −1，重渲染后会与标签错配一帧")
 	start_t = time.time()
-	regenerate_annotations(config_path, dry_run='--dry-run' in sys.argv)
+	regenerate_annotations(config_path, dry_run='--dry-run' in sys.argv, align_audit=_audit)
 	elapsed = time.time() - start_t
 	print(f"Regeneration complete! Elapsed {elapsed:.1f} s")
