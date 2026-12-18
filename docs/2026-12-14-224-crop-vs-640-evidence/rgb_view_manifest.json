@@ -1,0 +1,15 @@
+{
+ "arm": "rgb",
+ "counts_before": {
+  "background/train": 1857,
+  "background/val": 417,
+  "bird/train": 10,
+  "bird/val": 1,
+  "drone/train": 208,
+  "drone/val": 36
+ },
+ "bg_targets": {
+  "train": 624,
+  "val": 417
+ }
+}

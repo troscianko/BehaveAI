@@ -1,0 +1,492 @@
+{
+ "rgb": {
+  "val_n": 454,
+  "class_names": {
+   "0": "background",
+   "1": "bird",
+   "2": "drone"
+  },
+  "confusion_rows_truth": [
+   [
+    36,
+    0,
+    0
+   ],
+   [
+    0,
+    1,
+    0
+   ],
+   [
+    7,
+    0,
+    410
+   ]
+  ],
+  "per_class": {
+   "drone": {
+    "n": 36,
+    "correct": 36,
+    "acc": 1.0
+   },
+   "bird": {
+    "n": 1,
+    "correct": 1,
+    "acc": 1.0
+   },
+   "background": {
+    "n": 417,
+    "correct": 410,
+    "acc": 0.9832134292565947
+   }
+  },
+  "top1": 0.9845814977973568
+ },
+ "motion": {
+  "val_n": 454,
+  "class_names": {
+   "0": "background",
+   "1": "bird",
+   "2": "drone"
+  },
+  "confusion_rows_truth": [
+   [
+    36,
+    0,
+    0
+   ],
+   [
+    0,
+    1,
+    0
+   ],
+   [
+    9,
+    0,
+    408
+   ]
+  ],
+  "per_class": {
+   "drone": {
+    "n": 36,
+    "correct": 36,
+    "acc": 1.0
+   },
+   "bird": {
+    "n": 1,
+    "correct": 1,
+    "acc": 1.0
+   },
+   "background": {
+    "n": 417,
+    "correct": 408,
+    "acc": 0.9784172661870504
+   }
+  },
+  "top1": 0.9801762114537445
+ },
+ "ablation_matched_subset": {
+  "rgb": {
+   "n": 454,
+   "top1": 0.9845814977973568,
+   "per_class": {
+    "drone": {
+     "n": 36,
+     "correct": 36,
+     "acc": 1.0
+    },
+    "bird": {
+     "n": 1,
+     "correct": 1,
+     "acc": 1.0
+    },
+    "background": {
+     "n": 417,
+     "correct": 410,
+     "acc": 0.9832134292565947
+    }
+   }
+  },
+  "motion": {
+   "n": 454,
+   "top1": 0.9801762114537445,
+   "per_class": {
+    "drone": {
+     "n": 36,
+     "correct": 36,
+     "acc": 1.0
+    },
+    "bird": {
+     "n": 1,
+     "correct": 1,
+     "acc": 1.0
+    },
+    "background": {
+     "n": 417,
+     "correct": 408,
+     "acc": 0.9784172661870504
+    }
+   }
+  }
+ },
+ "baseline_640": {
+  "weights": "/home/zhengw/workspace/VideoTrackGT/code/BehaveAI/projects/drone/model_primary_motion/train/weights/best.pt",
+  "conf": 0.25,
+  "val_frames": 47,
+  "per_gt_class": {
+   "bird": {
+    "gts": 6,
+    "correct": 4,
+    "acc": 0.6666666666666666
+   },
+   "drone": {
+    "gts": 36,
+    "correct": 26,
+    "acc": 0.7222222222222222
+   }
+  },
+  "bg_proposals": {
+   "total": 417,
+   "model_calls_target": 2,
+   "fp_rate": 0.004796163069544364
+  },
+  "details": [
+   {
+    "base": "20261205104657766_500_0103_1100",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.847,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_1254",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.641,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_1274",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.0,
+    "det_cls": null,
+    "correct": false
+   },
+   {
+    "base": "20261205104657766_500_0103_1275",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.79,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_1276",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.648,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_1279",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.638,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_1815",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.67,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_1816",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.792,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_1817",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.915,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_1818",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.682,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_1829",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.774,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_2046",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.0,
+    "det_cls": null,
+    "correct": false
+   },
+   {
+    "base": "20261205104657766_500_0103_2370",
+    "kind": "gt",
+    "cls": "bird",
+    "det_iou": 0.663,
+    "det_cls": "bird",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_2371",
+    "kind": "gt",
+    "cls": "bird",
+    "det_iou": 0.752,
+    "det_cls": "bird",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_2372",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.0,
+    "det_cls": null,
+    "correct": false
+   },
+   {
+    "base": "20261205104657766_500_0103_2373",
+    "kind": "gt",
+    "cls": "bird",
+    "det_iou": 0.0,
+    "det_cls": null,
+    "correct": false
+   },
+   {
+    "base": "20261205104657766_500_0103_2394",
+    "kind": "gt",
+    "cls": "bird",
+    "det_iou": 0.638,
+    "det_cls": "bird",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_2641",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.608,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_2672",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.803,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_2676",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.71,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_2757",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.0,
+    "det_cls": null,
+    "correct": false
+   },
+   {
+    "base": "20261205104657766_500_0103_2879",
+    "kind": "gt",
+    "cls": "bird",
+    "det_iou": 0.848,
+    "det_cls": "bird",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_660",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.0,
+    "det_cls": null,
+    "correct": false
+   },
+   {
+    "base": "20261205104657766_500_0103_664",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.0,
+    "det_cls": null,
+    "correct": false
+   },
+   {
+    "base": "20261205104657766_500_0103_665",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.0,
+    "det_cls": null,
+    "correct": false
+   },
+   {
+    "base": "20261205104657766_500_0103_666",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.0,
+    "det_cls": null,
+    "correct": false
+   },
+   {
+    "base": "20261205104657766_500_0103_667",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.0,
+    "det_cls": null,
+    "correct": false
+   },
+   {
+    "base": "20261205104657766_500_0103_814",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.0,
+    "det_cls": null,
+    "correct": false
+   },
+   {
+    "base": "20261205104657766_500_0103_825",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.609,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_836",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.518,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_847",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.587,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261205104657766_500_0103_963",
+    "kind": "gt",
+    "cls": "bird",
+    "det_iou": 0.389,
+    "det_cls": "bird",
+    "correct": false
+   },
+   {
+    "base": "20261214144559322_300_0103_1332",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.772,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261214144559322_300_0103_1333",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.808,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261214144559322_300_0103_1334",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.871,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261214144559322_300_0103_1335",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.721,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261214144559322_300_0103_290",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.719,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261214144559322_300_0103_291",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.819,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261214144559322_300_0103_292",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.896,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261214144559322_300_0103_301",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.709,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261214144559322_300_0103_303",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.875,
+    "det_cls": "drone",
+    "correct": true
+   },
+   {
+    "base": "20261214144559322_300_0103_769",
+    "kind": "gt",
+    "cls": "drone",
+    "det_iou": 0.748,
+    "det_cls": "drone",
+    "correct": true
+   }
+  ]
+ }
+}

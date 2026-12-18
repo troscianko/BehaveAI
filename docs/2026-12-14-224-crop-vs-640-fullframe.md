@@ -1,8 +1,18 @@
 # 224 裁片分类路线 vs 640 全帧检测路线 — 对照报告（A 档）
 
 日期：2026-12-14　分支：`feature/224-crop-pipeline`
-数据与口径：`projects/drone/crops_224/README.md`　原始数字：`projects/drone/crops_224/eval_compare.json`
+数据与口径：`docs/2026-12-14-224-crop-vs-640-evidence/README.md`　原始数字：同目录 `eval_compare.json`
 复现：`python3 eval_crops.py --ini projects/drone/BehaveAI_settings.ini`（单脚本重算本报告全部数字）
+
+> **数据集已回收（2026-12-18）**：`projects/drone/crops_224`、`projects/drone/crops640_clsview` 连同
+> cls 权重（`cls_motion`/`cls_rgb`）一并删除。注意别读错：**§六 第 3 条裁决的是"cls 只保留假彩色
+> motion 臂、砍掉 rgb 臂"，cls 路线本身是 2026-12-18 由用户另行停用**，现行建议链路走
+> 640 窗检测件（ini `motion_suggest_mode = crop640`）。上述结论引用的 README/eval_compare/manifest/
+> 混淆矩阵/results.csv/contact sheet 已挪到 `docs/2026-12-14-224-crop-vs-640-evidence/`（1.5M，逐文件
+> cmp 校验后删除源）。因此上面的 `eval_crops.py` 复现命令需先重跑 `crop_dataset.py` + `train_crops.py`
+> 重建裁片与权重才可用，否则只能读归档数字。裁片图像本身可由 `crop_dataset.py --out
+> projects/drone/crops_224` 重建，但重建结果会随渲染参数（`rgb_multipliers`/`tail_red_bonus`）与
+> 取帧对齐修复而改变，不再是本报告当时的那批图。
 
 ## 一、实验设置对照
 
@@ -64,7 +74,8 @@ bird 列 **不适用（样本不足：val 仅 1 张）**，1/1 不构成任何 b
 3. **bird 完全没答**：提议召回 1/6、样本 10+1，需补标 bird motion 框（建议 ≥100）重建后才有对照意义。
 4. 运动模态在分类环节未显示出必要性，rgb 单臂可先行。
 
-**以上 1–4 为数据转述，最终取舍判读待用户复核（contact sheet：`crops_224/review/sheet_rgb.jpg`、`sheet_motion.jpg`）。**
+**以上 1–4 为数据转述，最终取舍判读见 §六（已确认）。contact sheet 原件现存
+`docs/2026-12-14-224-crop-vs-640-evidence/review/sheet_rgb.jpg`、`sheet_motion.jpg`。**
 
 ## 六、用户复核判读（2026-12-14，已确认）
 
