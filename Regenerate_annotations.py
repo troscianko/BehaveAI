@@ -119,7 +119,8 @@ def load_config(config_path):
 # Image processing helpers (unchanged logic besides small improvements)
 # -----------------------
 
-_SEQ = {}  # video_path -> [cap, next_frame_ptr]; at most one entry (4K decoders are heavy)
+_SEQ = {}  # video_path -> [cap, next_frame_ptr, deque(已解出的原始帧，索引 ptr-len..ptr-1)]
+_SEQ_STATS = {'reads': 0}  # 解码帧计数：窗口重叠时若每帧都从 0 重解，此数会随帧号线性涨
 
 
 def _seq_cap(video_path):
@@ -138,7 +139,7 @@ def _seq_cap(video_path):
 		cap = cv2.VideoCapture(video_path)
 		if not cap.isOpened():
 			return None
-		ent = [cap, 0]
+		ent = [cap, 0, deque()]
 		_SEQ[video_path] = ent
 	return ent
 
@@ -151,12 +152,17 @@ def _seq_close_all():
 
 def _collect_window(video_path, frame_num, params):
 	"""Return (collected_bgr, total_frames). collected's LAST element must be frame
-	frame_num — `--probe-video` is the gate for that claim."""
+	frame_num — `--probe-video` is the gate for that claim.
+
+	相邻标注帧的取窗大量重叠（窗口 20、帧间距 1–4），故保留最近 span 个已解出的帧，
+	只有目标回跳到缓存之外才 set(0) 重来。旧实现每个目标都从 0 重解，总解码量随
+	帧号线性涨（4K 实测 ~20 s/帧，整批要 7 小时以上）。
+	"""
 	ent = _seq_cap(video_path)
 	if ent is None:
 		print(f"Error opening video: {video_path}")
 		return None, 0
-	cap, ptr = ent
+	cap, ptr, buf = ent
 
 	total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 	if total_frames <= 0:
@@ -165,6 +171,7 @@ def _collect_window(video_path, frame_num, params):
 
 	step = params['frame_skip'] + 1
 	base_N = params.get('base_frame_window', 4)
+	span = (base_N - 1) * step + 1
 
 	# compute start so last appended index should equal frame_num
 	start_frame = max(0, int(frame_num - (base_N - 1) * step))
@@ -172,28 +179,30 @@ def _collect_window(video_path, frame_num, params):
 		print(f"Start frame {start_frame} beyond video length ({total_frames}) for {video_path}")
 		return None, total_frames
 
-	if ptr > start_frame:
+	if start_frame < ptr - len(buf):
 		cap.set(cv2.CAP_PROP_POS_FRAMES, 0)  # frame 0 is a keyframe: reliable
 		ptr = 0
-	while ptr < start_frame:
-		ok, _ = cap.read()
-		if not ok:
-			break
-		ptr += 1
-
-	collected = []
-	read_count = 0
-	while len(collected) < base_N and ptr <= total_frames - 1:
+		buf.clear()
+	while ptr <= frame_num:
 		ret, frame = cap.read()
 		if not ret:
 			break
-		if (read_count % step) == 0:
-			if params['scale_factor'] != 1.0:
-				frame = cv2.resize(frame, None, fx=params['scale_factor'], fy=params['scale_factor'])
-			collected.append(frame.copy())
-		read_count += 1
+		_SEQ_STATS['reads'] += 1
+		if params['scale_factor'] != 1.0:
+			frame = cv2.resize(frame, None, fx=params['scale_factor'], fy=params['scale_factor'])
+		buf.append(frame)
 		ptr += 1
+		if len(buf) > span:
+			buf.popleft()
 	ent[1] = ptr
+
+	collected = []
+	buf_start = ptr - len(buf)
+	for k in range(base_N):
+		idx = start_frame + k * step
+		if idx > ptr - 1:
+			break
+		collected.append(buf[idx - buf_start])
 
 	if not collected:
 		print(f"Could not collect frames for target {frame_num} (start {start_frame}) in {video_path}")
@@ -545,6 +554,48 @@ def _selftest_align():
 	return 0
 
 
+def _selftest_window():
+	"""顺序取窗须与逐帧顺序解码逐位一致；相邻目标重叠窗口不得反复从 0 重解。"""
+	import tempfile
+	d = tempfile.mkdtemp(prefix='regen_selftest_')
+	vp = os.path.join(d, 'seq.avi')
+	vw = cv2.VideoWriter(vp, cv2.VideoWriter_fourcc(*'MJPG'), 10, (160, 120))
+	for i in range(80):
+		fr = np.full((120, 160, 3), (i * 7) % 256, np.uint8)
+		fr[0, 0] = (i, (i * 3) % 256, (i * 5) % 256)
+		vw.write(fr)
+	vw.release()
+
+	cap = cv2.VideoCapture(vp)
+	ref = []
+	ok, fr = cap.read()
+	while ok:
+		ref.append(fr)
+		ok, fr = cap.read()
+	cap.release()
+	assert len(ref) == 80
+
+	params = {'frame_skip': 0, 'base_frame_window': 5, 'scale_factor': 1.0}
+	_SEQ_STATS['reads'] = 0
+	for t in range(30, 46):
+		col, _ = _collect_window(vp, t, params)
+		assert col is not None and len(col) == 5, f'target {t} 取窗失败'
+		for k, f in enumerate(col):
+			assert np.array_equal(f, ref[t - 4 + k]), f'target {t} 第 {k} 帧内容不符'
+	# 顺序推进时总解码量 ≈ 最大目标帧 + 1；旧实现每帧从 0 重解，这里是 ~616
+	assert _SEQ_STATS['reads'] <= 60, f'重复解码 {_SEQ_STATS["reads"]} 帧（应 ~46）'
+
+	# 回跳必须重解且仍逐位一致
+	for t in (20, 60):
+		col, _ = _collect_window(vp, t, params)
+		assert col is not None and len(col) == 5, f'回跳 target {t} 取窗失败'
+		for k, f in enumerate(col):
+			assert np.array_equal(f, ref[t - 4 + k]), f'回跳 target {t} 第 {k} 帧内容不符'
+	_seq_close_all()
+	print('ok')
+	return 0
+
+
 def regenerate_annotations(config_path, dry_run=False, align_audit=None, exclude=(), only=None):
 	"""Regenerate motion and static images using parameters & clips_dir from config_path."""
 	params, clips_dir = load_config(config_path)
@@ -741,7 +792,7 @@ def choose_ini_path_via_dialog():
 
 if __name__ == "__main__":
 	if len(sys.argv) > 1 and sys.argv[1] == '--selftest':
-		sys.exit(_selftest_align())
+		sys.exit(_selftest_align() or _selftest_window())
 	if len(sys.argv) > 1 and sys.argv[1] == '--probe-video':
 		if len(sys.argv) < 4:
 			print("usage: --probe-video VIDEO --ini INI [--n N]")
