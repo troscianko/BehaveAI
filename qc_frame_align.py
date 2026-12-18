@@ -158,8 +158,44 @@ def _selftest():
 		assert got['200m_drone+bird'] == {12: 'train', 30: 'val'}, got
 		assert got['a_b_c_0103'] == {7: 'train'}, got
 		assert 'x_9' not in got, 'mask 文件不应计入'
+	# 增量续跑：表头不符拒绝合并；覆盖判定按"该前缀全部帧都在"而非"有一条在"
+	with tempfile.TemporaryDirectory() as d:
+		p = os.path.join(d, 'a.tsv')
+		assert load_existing(p) == {}
+		with open(p, 'w', newline='', encoding='utf-8') as f:
+			w = csv.writer(f, delimiter='\t')
+			w.writerow(HEAD)
+			w.writerow(['v', 'stem', 10, 'train', 'off-1'])
+		got = load_existing(p)
+		assert got == {('v', 10): ('stem', 'train', 'off-1')}, got
+		assert all(('v', n) in got for n in [10])
+		assert not all(('v', n) in got for n in [10, 11]), '缺一帧就不算已覆盖'
+		with open(p, 'w', encoding='utf-8') as f:
+			f.write('bad\theader\n')
+		try:
+			load_existing(p)
+			raise AssertionError('表头不符应拒绝')
+		except ValueError:
+			pass
 	print('ok')
 	return 0
+
+
+HEAD = ['gt_prefix', 'video_stem', 'frame', 'split', 'verdict']
+
+
+def load_existing(path):
+	"""读已落盘清单 -> {(前缀, 帧号): (stem, split, verdict)}，供 --merge 续跑。"""
+	if not path or not os.path.exists(path):
+		return {}
+	out = {}
+	with open(path, newline='', encoding='utf-8') as f:
+		r = csv.reader(f, delimiter='\t')
+		if next(r, None) != HEAD:
+			raise ValueError(f'{path} 表头不符，拒绝合并')
+		for row in r:
+			out[(row[0], int(row[2]))] = (row[1], row[3], row[4])
+	return out
 
 
 def main():
@@ -167,6 +203,7 @@ def main():
 	ap.add_argument('--selftest', action='store_true')
 	ap.add_argument('--ini')
 	ap.add_argument('--out')
+	ap.add_argument('--merge', action='store_true', help='续跑：已覆盖全部帧的前缀直接 SKIP')
 	ap.add_argument('--stream', default='annot_motion')
 	ap.add_argument('--videos', nargs='*', default=None, help='只审这些 GT 前缀')
 	ap.add_argument('--check-offset', action='store_true')
@@ -184,10 +221,25 @@ def main():
 	groups = annotated_frames(project_dir, a.stream)
 	if a.videos:
 		groups = {k: v for k, v in groups.items() if k in a.videos}
-	rows, summary = [], []
+	existing = load_existing(a.out) if a.merge else {}
+	fh = None
+	if a.out:
+		new = not (a.merge and os.path.exists(a.out))
+		fh = open(a.out, 'w' if new else 'a', newline='', encoding='utf-8')
+		wr = csv.writer(fh, delimiter='\t')
+		if new:
+			wr.writerow(HEAD)
+			fh.flush()
+	summary = []
 	for pref in sorted(groups):
 		frames = sorted(groups[pref])
 		stem = rev.get(pref, pref)
+		if a.merge and all((pref, n) in existing for n in frames):
+			c = collections.Counter(existing[(pref, n)][2] for n in frames)
+			summary.append((pref, len(frames), c['ok'], c['off-1'],
+			                c['other'] + c['unknown'], 'SKIP(已覆盖)'))
+			print(f'SKIP {pref}（{len(frames)} 帧已覆盖）', flush=True)
+			continue
 		path = find_video(clips_dir, stem)
 		if path is None:
 			summary.append((pref, len(frames), 0, 0, 0, '视频缺失'))
@@ -196,14 +248,17 @@ def main():
 		if a.check_offset:
 			sub, bad = check_offset_assumption(path, frames, base_N, step)
 			assert not bad, f'首帧判定 != 末帧判定，优化不成立: {bad}'
-			print(f'  首帧==末帧判定 核验通过（抽 {len(sub)} 帧）', flush=True)
 		res = audit_video(path, frames, base_N, step)
 		c = collections.Counter(v for _, v in res)
-		for n, v in res:
-			rows.append([pref, stem, n, groups[pref][n], v])
+		if fh:
+			for n, v in res:
+				wr.writerow([pref, stem, n, groups[pref][n], v])
+			fh.flush()  # 逐支落盘：长跑被中断也不丢已完成部分
 		summary.append((pref, len(frames), c['ok'], c['off-1'], c['other'] + c['unknown'], ''))
 		print(f'{pref}: {len(frames)} 帧  ok {c["ok"]}  off-1 {c["off-1"]}  '
 		      f'other/unknown {c["other"] + c["unknown"]}', flush=True)
+	if fh:
+		fh.close()
 	print('\n| GT前缀 | 帧数 | ok | off-1 | other/unknown | 备注 |')
 	print('|---|---|---|---|---|---|')
 	tot = collections.Counter()
@@ -212,11 +267,8 @@ def main():
 		tot['n'] += n; tot['ok'] += ok; tot['off'] += off; tot['oth'] += oth
 	print(f'| **合计** | **{tot["n"]}** | **{tot["ok"]}** | **{tot["off"]}** | **{tot["oth"]}** | |')
 	if a.out:
-		with open(a.out, 'w', newline='', encoding='utf-8') as f:
-			w = csv.writer(f, delimiter='\t')
-			w.writerow(['gt_prefix', 'video_stem', 'frame', 'split', 'verdict'])
-			w.writerows(rows)
-		print(f'清单 -> {a.out}（{len(rows)} 行，未改动任何 GT）')
+		nrow = sum(1 for _ in open(a.out, encoding='utf-8')) - 1
+		print(f'清单 -> {a.out}（{nrow} 行，未改动任何 GT）')
 	return 0
 
 
