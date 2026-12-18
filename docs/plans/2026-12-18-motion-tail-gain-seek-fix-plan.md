@@ -257,11 +257,31 @@ HEVC 解码报错：`cu_qp_delta 124 outside valid range [-26,25]`、`Could not 
 ⇒ 这 20 帧**无法忠实重渲染**，且 `align_target` 遇非 ok/off-1 会抛 `ValueError`，
 **T9 跑到这里必然中断**。需先定处置：整支排除重渲染，或单独评估重标。
 
-`jinan_203` / `jinan_204`（44 帧）源视频已删，`--dry-run` 已显式报为无法解析，不进 work 清单。
+### jinan_203 / jinan_204 已从训练数据集移除（2026-12-18 用户裁决）
+
+源视频已删、别名建不起来（`--dry-run` 报无法解析），这 44 帧既无法重渲染也无法参与对齐
+修复，留在集里就是 44 帧停在旧渲染域且帧序不可核验的样本。审计表合计 **2039 帧 = 原 GT
+2083 − 这 44 帧**，正好互为印证。
+
+处置是**隔离而非真删**：264 个文件（`annot_motion`/`annot_static` 各 labels/masks/images ×
+train/val，273MB、**43 个 GT 框**）用同盘 `os.replace` 移入
+`projects/drone/_gt_removed_20261218-175951/`，目录结构原样保留并附 `MANIFEST.tsv` 逐条清单。
+不敢走 `gio trash` 的原因：预渲染备份 `_pregen_bak_20261218-172245` 里**只有 images，没有
+labels/masks**，这 43 框是全仓库唯一副本。
+
+移动后核验：GT 真相源 2083 → **2039**（train 1601 / val 438），原目录零残留。
+`detect_crops_640` 仍有 86 个 jinan 窗 + 86 行 manifest，属预期孤儿——T10 重跑建库时由
+`build_detect_crops.py:403` 的 `sweep_stale` 自动移进 `detect_crops_640/_stale/<ts>/`，
+不需手工清（手工清反而会让 manifest 与窗库先对不上）。
+
+**副作用（重要）**：val 从 440 → **438** 帧（jinan 占 2 帧）。v9/v10 对拍必须统一用移除后的
+新 val，不能拿旧 val 指标当基准。
 
 ### 待办
 
-- **坏视频 `bird_20260610145113980_0101` 的处置方式**（会中断 T9）
+- ~~坏视频 `bird_20260610145113980_0101` 的处置~~ → 用户裁决整支排除，已用 `--exclude` 落地
 - T9 重渲染 / T10 建库+重训：**破坏性，需单独确认**
 - T8 GUI 实机走查（用户）
 - v9/v10 对拍表、用户判读结论
+- 隔离区 `_gt_removed_20261218-175951/` 的最终清理：**等 v10 指标确认后再 `gio trash`**——
+  在那之前它是那 43 个 GT 框的唯一副本
