@@ -1,0 +1,136 @@
+# 2026-12-18 运动伪彩尾端定向加亮 + 取帧对齐修复 + 窗库重建重训 plan
+
+分支 `feature/motion-tail-gain-seek-fix`（从 `feature/anno-crop-detect` 切出）。
+用户诉求五项：①尾端定向加亮改渲染代码 ②确认并修 seek 错位 ③按 `rgb_multipliers = 8,6,6`
+刷 `annot_motion/images` ④重建 640 窗库 ⑤重训。
+
+**本文档为计划门。未获认可不动代码，③④⑤ 属破坏性重建，另行确认。**
+
+## 一、已确证事实（全部只读实测）
+
+| 事实 | 证据 |
+|---|---|
+| 渲染链有**三份独立实现**，须同步改 | `motion_render.py:78-84`、`BehaveAI_annotation.py:2169-2175`、`Regenerate_annotations.py:210-216` |
+| 训练域是 `6,6,6`，不是混合域 | 200m 同窗同帧 68 窗（早 30 + 晚 38）**68/68 最近邻 6,6,6**，MAD 0.29 / 0.98 |
+| 当前 ini `10,6,8` 是纯域偏移 | 同 30 窗：红占优 20.4% → **61.9%**，R/B 1.18 → 1.88 |
+| 全抬红增益损失帧龄分辨力 | 红饱和占比 4%→12%→17%→25%，可分辨级数 15→13→12→10 |
+| 尾端定向加亮原型成立 | 蓝绿逐字节不变；白像素 49→49；改变像素 `d1` 最大 15，未改变像素 `d1` 最大 220 |
+| **seek 错位确认（input 原件）** | drone100/200/300 各 4/9 采样点偏 −1，**最早 1881**，≤1509 正常 |
+| 建库不做像素校验 | `build_detect_crops.py` 零处视频解码；`:343` imread 已存 jpg，`:385` 直接切片 |
+| 目标窗原点与配色无关，背景窗有关 | 目标窗 GT 中心聚类 `:38-50`；背景窗热区 `:101-106` |
+| v9 训练配方 | `yolo26n.pt` 冷启动，epochs 100，batch 16，imgsz 640，seed 0，hsv 用默认 h .015 / s .7 / v .4 |
+| 现有规模 | 标注 2083 帧（train 1643 / val 440）；窗库 3466（train 2906 / val 560） |
+| 基线自检 | `python3 motion_render.py --selftest` → `ok` |
+
+## 二、阻塞项：③ 照现状跑是**空跑**
+
+| # | 阻塞 | 证据 | 后果 |
+|---|---|---|---|
+| B1 | `clips/` **空目录**（0 项），而 Regenerate 按名字在 `clips_dir` 找视频 | `Regenerate_annotations.py:443-452`；ini `clips_dir` 指向 `projects/drone/clips`；`input/` 有 39 支 | 2083 帧全部 `Video not found` 跳过 |
+| B2 | Regenerate **不处理视频别名** | 全文无 `video_alias` 引用；`:441` 用 `'_'.join(parts[:-1])` 当文件名 | **1126/2083 帧（54%）**前缀在 `input/` 无同名 mp4（如 `200m_drone+bird` 270 帧、`20261205104657766_500_0103` 235 帧） |
+| B3 | 帧序按**文件名字符串**排序，非帧号数值 | `:434` `sorted(base_names)` | 顺序解码修复必须先改排序，否则 `_100` < `_1000` < `_20` |
+| B4 | seek 偏 −1 未修就重渲染 | 上表 | ≥1881 帧会渲染出 N−1 的内容，配 N 的标签 |
+
+GUI 之所以没暴露 B1/B2：它只把 `clips_dir` 当文件对话框起始目录（`:277`），视频由人手选。
+
+## 三、决策点（2026-12-18 用户已裁决）
+
+**D1 — 视频解析（B1+B2）→ 选 (a)**：ini `clips_dir` 改指 `input/`，Regenerate 接入既有
+`video_alias` 模块做反查。无新目录、无拷贝，别名走权威实现。
+
+**D2 — 既有错位标签 → 选 (a)**：先审计出受影响帧清单与数量，**只修渲染、GT 一个字节不动**，
+清单交用户逐帧决定。背景：≥~1881 帧的标签几何对应 **N−1** 画面却存成 N；修好对齐后新渲染的
+N 是真 N，旧标签反而错一帧。100m 目标位移 12.6px/帧，与匹配门同量级。
+
+**D3 — `tail_red_bonus` → 取 12**：新增 ini 键，代码默认 `0`（关闭，保持现行为）。
+实测 12 档：龄7 红 72→132，饱和像素不增（4%），蓝绿逐字节不变、白头保住。
+
+## 四、任务拆分
+
+### T1 RED：尾端加亮不变量用例
+- 路径 `motion_render.py` `_selftest()`
+- 加断言：`tail_red_bonus=12` 时 ①蓝绿与 `bonus=0` 逐字节相同 ②白像素数不变
+  ③改变像素的 `d1` 最大值 ≤ 阈值 ④旧段红严格变亮。
+- 验证 `python3 motion_render.py --selftest` → 旧实现因无该 kwarg **TypeError（RED）**
+- 提交点 `test(motion): 尾端定向加亮不变量 RED`
+
+### T2 GREEN：MotionRenderer 实现
+- 路径 `motion_render.py`：`__init__` 增 `tail_red_bonus=0.0`；`_strip_job` 在 if/else 之后、
+  `cv2.merge` 之前加
+  `red = cv2.add(red, cv2.convertScaleAbs(cv2.subtract(d2, d1), alpha=self.tb_gain))`（`tb_gain` 非零时）；
+  `_reference` 同步加参（它是逐位 oracle）。
+- 验证 `python3 motion_render.py --selftest` → `ok`
+- 提交点 `feat(motion): 红通道叠加 bonus*(d2-d1)，只提旧段`
+
+### T3 三链一致
+- 路径 `BehaveAI_annotation.py`（ini 读取 ~`:190`；渲染 `:2169-2175` 之后）、
+  `Regenerate_annotations.py`（params ~`:70`；渲染 `:210-216` 之后）
+- 新增用例：同一灰度序列 + 同参数，三链输出逐字节相同（当前**无此守卫**）。
+- 验证 `python3 motion_render.py --selftest` → `ok`
+- 提交点 `feat(motion): 三处渲染链同步 tail_red_bonus + 一致性守卫`
+
+### T4 ini 默认值
+- 路径 `projects/drone/BehaveAI_settings.ini`：`rgb_multipliers = 8,6,6`、新增 `tail_red_bonus = 12`
+- 注意 ini 属未跟踪数据目录，**不入库**；改动在文档里记明。
+- 验证 重启 Annotate 后由你走查一帧（我无法代判观感）
+- 提交点 无（数据文件）
+
+### T5 Regenerate 顺序取帧（修 B3+B4）
+- 路径 `Regenerate_annotations.py`：`:434` 排序改 `(video_name, frame_num, split, base_dir)`；
+  `generate_base_images` 的 `VideoCapture`+`set` 换成按 video 缓存的顺序推进解码
+  （参照 in-repo 既有正确实现 `crop_dataset.py:253-276`：仅目标 < 指针时 `set(0)`）。
+- RED 用例：真实视频 late 帧（≥1881），顺序窗末帧 md5 == 从 0 顺序解码的第 N 帧。
+  旧 seek 路径得 N−1 → FAIL。做成 `--probe-video PATH`  opt-in，不进默认 selftest（慢）。
+- 验证 `python3 motion_render.py --selftest` → `ok`；
+  `python3 Regenerate_annotations.py --probe-video projects/drone/input/drone100_20261211105959016_0103.mp4` → `ok`
+- 提交点 `fix(regen): 顺序推进取帧替 seek，修后段偏 −1`
+
+### T6 视频解析（D1 选 a）
+- 路径 `Regenerate_annotations.py:441-452` + ini `clips_dir` 改指 `input/`
+- 接 `video_alias.parse_aliases` / `resolve_video_label` 做**反向**查（ini 是"文件名:GT前缀"，
+  Regenerate 要的是 GT前缀→文件名）。现有 14 条别名。
+- 实测覆盖：可解析 **2039/2083 帧（97.9%）**，无法解析从 1126 降到 **44**，
+  且 44 帧全是 `jinan_203`(43) / `jinan_204`(1)——**源视频已删，不可恢复**，属已知缺口。
+- RED 用例：`200m_drone+bird` 前缀解析到 `drone200_20261214142959321_0103.mp4`；
+  34 个前缀中 32 个可解析，剩余 2 个必须**显式报出**而非静默跳过。
+- 验证 `python3 video_alias.py --selftest` → `ok`；
+  `python3 Regenerate_annotations.py --dry-run`（若无此开关则本任务一并加）
+- 提交点 `fix(regen): 别名反查 + 视频目录解析，2039/2083 帧不再静默跳过`
+
+### T7 既有标签错位审计（只读，产清单）
+- 新增 `qc_frame_align.py`：对每个标注帧比"seek 窗末帧"与"顺序第 N 帧"，输出受影响帧清单
+- **不写任何 GT**
+- 验证 `python3 qc_frame_align.py --selftest` → `ok`；真实项目跑出清单
+- 提交点 `feat(qc): 标注帧对齐审计，只读产清单`
+
+### T8 GUI 顺序取帧（风险较高，单独一棒）
+- 路径 `BehaveAI_annotation.py:2131-2136`
+- 改持久 capture + 前进解码；后退跳转时 `set(0)` 重进。前向导航反而比现状省 19 帧重解码。
+- 验证 selftest + **由你在 GUI 里走查**（我无法代判）
+- 提交点 `fix(anno): 取窗改顺序推进，显示帧与标称帧对齐`
+
+### T9 备份 + 重渲染（破坏性，需单独确认）
+- 先 `annot_motion/images` 与 `annot_static/images` 全量备份到 `_backup_<ts>/`（纯拷贝，不动 GT）
+- 再 `python3 Regenerate_annotations.py projects/drone/BehaveAI_settings.ini`
+- 验证 2083 帧全部产出、无 `Video not found`；抽查同窗 MAD 与旧图差异符合预期
+- 提交点 无（数据）
+
+### T10 重建窗库 + 重训 + 对拍（破坏性，需单独确认）
+- `python3 build_detect_crops.py --ini projects/drone/BehaveAI_settings.ini`（先 `--dry-run` 看账）
+- 旧窗库先备份；`_stale/` 清扫会移动文件，需确认
+- `python3 train_detect_crops.py --data projects/drone/detect_crops_640 --base weights/yolo26n.pt --epochs 100 --name crop_motion_pure_v10`
+- 对拍 v9：同集同 GT，报 mAP50 / mAP50-95 / P / R / per-class；**权重不自动切换**，由你决定
+- 验证 建库三条恒等式 + `uncovered_frames=0`；训练 `metrics.json` 落盘
+- 提交点 `docs: v10 重训对拍（尾端加亮 + 对齐修复 + 8,6,6）`
+
+## 五、执行顺序与停点
+
+T1→T2→T3→T4（配色，可独立交付）
+→ T5→T6（Regenerate 能跑通）
+→ T7（审计清单交你，**D2 裁决停点**）
+→ T8（GUI，你走查）
+→ **确认后** T9→T10
+
+## 结果
+
+（待填：每项验证命令的真实输出、v9/v10 对拍表、受影响帧数、用户判读结论）
