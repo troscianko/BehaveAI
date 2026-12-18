@@ -343,6 +343,12 @@ generate` / `Video not found` / `Insufficient`），`Elapsed 1150.1 s`（19.2 �
   md5 `77a969ff67cc8e40a7324d869e7568f3`。**未切换**，等用户判读。
 - v9 权重 md5 `0de9910d5ad5e8b738bf5eeade0e79a9`（未动）。
 
+**落位（2026-12-18 20:47，用户裁决切到 v10）**：ini `crop_suggest_model` 指向稳定路径
+`runs/crop_motion_pure/weights/best.pt`。切换时发现该文件实际是 **v8**（md5 `7ddaafc…`），
+**v9 从未落位**。已备份 `best.pt/last.pt → *.bak.20261218-204703`，复制 v10 的 best/last，
+md5 `77a969ff…` 一致；smoke 预测：`names={0: drone, 1: bird}`、1 det conf 0.867。
+**需重启 Annotate 生效**（运行中的 GUI 进程仍持有旧模型）。
+
 ### 待办
 
 - ~~坏视频 `bird_20260610145113980_0101` 的处置~~ → 复验后撤销排除，已用 `--other-as-n` 按 N 重渲染 53 帧
