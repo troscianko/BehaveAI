@@ -545,7 +545,7 @@ def _selftest_align():
 	return 0
 
 
-def regenerate_annotations(config_path, dry_run=False, align_audit=None):
+def regenerate_annotations(config_path, dry_run=False, align_audit=None, exclude=(), only=None):
 	"""Regenerate motion and static images using parameters & clips_dir from config_path."""
 	params, clips_dir = load_config(config_path)
 
@@ -586,7 +586,7 @@ def regenerate_annotations(config_path, dry_run=False, align_audit=None):
 
 	# GT 文件名主键是 <GT前缀>_<帧号>，而视频文件名可能被改过；反查回现文件名再找视频。
 	rev = video_alias.reverse_aliases(params['video_aliases'])
-	work, unresolved, badname = [], {}, []
+	work, unresolved, badname, excluded = [], {}, {}, {}
 	for base_name, split, base_dir in base_names:
 		parts = base_name.split('_')
 		try:
@@ -595,6 +595,11 @@ def regenerate_annotations(config_path, dry_run=False, align_audit=None):
 			badname.append(base_name)
 			continue
 		gt_prefix = '_'.join(parts[:-1])
+		if only is not None and gt_prefix not in only:
+			continue
+		if gt_prefix in exclude:
+			excluded[gt_prefix] = excluded.get(gt_prefix, 0) + 1
+			continue
 		stem = rev.get(gt_prefix, gt_prefix)
 		video_path = None
 		for ext in exts:
@@ -612,6 +617,9 @@ def regenerate_annotations(config_path, dry_run=False, align_audit=None):
 	work.sort(key=lambda t: (t[0], t[1], t[3], t[4]))
 	print(f"可解析 {len(work)} 帧 / 无法解析 {sum(v[1] for v in unresolved.values())} 帧"
 	      f" / 帧号非整数 {len(badname)} 帧")
+	if excluded:
+		print(f"显式排除（不重渲染，保留旧图）：{excluded}")
+		print("  注意：这些前缀的图仍是旧配色，会在新窗库里形成一小块混合域")
 	if unresolved:
 		print("无法解析的前缀（GT前缀 -> 找过的文件名, 帧数）：")
 		for k, (stem, cnt) in sorted(unresolved.items(), key=lambda kv: -kv[1][1]):
@@ -624,12 +632,22 @@ def regenerate_annotations(config_path, dry_run=False, align_audit=None):
 		return
 
 	# process each unique frame
+	# annot_motion 与 annot_static 的标签集实测完全相同，故同一 (视频,目标帧,split) 会出现两条
+	# work 项；generate_base_images 一次就算出 static+motion 两张图，重复跑等于翻倍耗时。
+	# 排序键让这两项必然相邻，单槽 memo 即可命中，把 4078 项的墙钟砍掉约一半。
+	_memo = {}
 	for video_path, frame_num, base_name, split, base_dir, video_name in work:
 		target = align_target(video_name, frame_num, align_audit)
 		if target < 0:
 			print(f"  跳过 {base_name}: 对齐修正后目标帧 {target} < 0")
 			continue
-		static_img, motion_img = generate_base_images(video_path, target, params)
+		mk = (video_path, target)
+		if mk in _memo:
+			static_img, motion_img = _memo[mk]
+		else:
+			static_img, motion_img = generate_base_images(video_path, target, params)
+			_memo.clear()
+			_memo[mk] = (static_img, motion_img)
 		if static_img is None and motion_img is None:
 			print(f"  Could not generate images for {base_name}")
 			continue
@@ -759,7 +777,17 @@ if __name__ == "__main__":
 	else:
 		print("警告: 未给 --align-audit，按标称帧号取窗；"
 		      "既有标签若偏 −1，重渲染后会与标签错配一帧")
+	_excl = set()
+	if '--exclude' in sys.argv:
+		# 逗号分隔单 token：避免与后续 --dry-run / ini 位置参数混淆
+		_excl = {s.strip() for s in sys.argv[sys.argv.index('--exclude') + 1].split(',') if s.strip()}
+		print(f"排除前缀: {sorted(_excl)}")
+	_only = None
+	if '--only' in sys.argv:
+		_only = {s.strip() for s in sys.argv[sys.argv.index('--only') + 1].split(',') if s.strip()}
+		print(f"只处理前缀: {sorted(_only)}")
 	start_t = time.time()
-	regenerate_annotations(config_path, dry_run='--dry-run' in sys.argv, align_audit=_audit)
+	regenerate_annotations(config_path, dry_run='--dry-run' in sys.argv,
+	                        align_audit=_audit, exclude=_excl, only=_only)
 	elapsed = time.time() - start_t
 	print(f"Regeneration complete! Elapsed {elapsed:.1f} s")
