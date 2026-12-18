@@ -19,6 +19,7 @@ import box_geometry as bg
 import anno_suggest
 import video_alias
 from motion_render import add_tail_bonus
+from anno_navcache import NavCache
 
 
 # Try to import YOLO
@@ -307,6 +308,9 @@ if strategy == 'exponential':
 		frameWindow = 45
 
 raw_buf = deque(maxlen=frameWindow)
+# 已访问帧的渲染结果缓存：来回切帧免解码免渲染。只缓存背景图，boxes 另行加载，
+# 故标注编辑不会污染缓存。帧语义完全不变（含 seek 的既有偏移），只是不再重算。
+nav_cache = NavCache(int(config['DEFAULT'].get('nav_cache_frames', '4')))
 frameWindow = frameWindow * (frame_skip + 1)
 frame_number = min(max(frameWindow - 1, 0), total_frames - 1)
 frame_updated = True
@@ -1012,6 +1016,25 @@ def _save_annotation_oriented():
 
 	print(f"Saved #{annot_count} frame {frame_number} -> {annot_type}")
 	annot_count += 1
+
+
+def _load_labels_or_suggest(fr, original_frame):
+	"""加载该帧已存标注；无标注则跑建议。返回是否需要重绘。
+
+	抽成单一实现，供"新渲染"与"缓存命中"两条路共用，避免两份逻辑漂移。
+	"""
+	global boxes, grey_boxes, last_anim_draw
+	try:
+		base = f"{video_label}_{frame_number}"
+		boxes, grey_boxes = annotation_index.load_labels_for_basename(base, fr, original_frame)
+	except Exception as e:
+		print("Error loading saved annotations for", f"{video_label}_{frame_number},", e)
+	if boxes or grey_boxes:
+		return False
+	if auto_ann_switch == 1:
+		auto_annotate_local()
+	last_anim_draw = time.time()
+	return True
 
 
 def save_annotation():
@@ -2123,7 +2146,14 @@ class AnnotatorTk:
 			step = frame_skip + 1
 			base_N = raw_buf.maxlen
 			start_frame = last_frame - (base_N - 1) * step
-			if start_frame < 0:
+			_cached = nav_cache.get(last_frame) if start_frame >= 0 else None
+			if _cached is not None:
+				motion_image, fr, _raw = _cached
+				original_frame = motion_image.copy()
+				raw_buf.clear(); raw_buf.extend(_raw)
+				if _load_labels_or_suggest(fr, original_frame):
+					need_ = True
+			elif start_frame < 0:
 				original_frame = np.zeros((video_height, video_width, 3), dtype=np.uint8)
 				fr = original_frame.copy()
 				motion_image = original_frame.copy()
@@ -2179,22 +2209,9 @@ class AnnotatorTk:
 						red = add_tail_bonus(red, diffs[2], diffs[1], tail_red_bonus)
 					motion_image = cv2.merge((blue, green, red)).astype(np.uint8)
 					original_frame = motion_image.copy()
-					
-
-					try:
-						base = f"{video_label}_{frame_number}"
-						boxes, grey_boxes = annotation_index.load_labels_for_basename(base, fr, original_frame)
-					except Exception as e:
-						print("Error loading saved annotations for", f"{video_label}_{frame_number},", e)
-				
-					if boxes or grey_boxes:
-						# ~ print('Annotations found')
-						pass
-					else:
-						if auto_ann_switch == 1:
-							auto_annotate_local()
+					nav_cache.put(last_frame, (motion_image, fr, list(raw_buf)))
+					if _load_labels_or_suggest(fr, original_frame):
 						need_ = True
-						last_anim_draw = time.time()
 					
 		else:
 			if (now - last_mouse_move) > ANIM_STILL_THRESHOLD and (now - last_anim_draw) >= ANIM_DT:
