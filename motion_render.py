@@ -30,6 +30,19 @@ import cv2
 import numpy as np
 
 
+def add_tail_bonus(red, d2, d1, gain):
+	"""Single source of truth for the tail-only red lift, shared by all three
+	render chains (this module, BehaveAI_annotation, Regenerate_annotations).
+
+	d2-d1 is positive only where the fast reference has forgotten but the slow
+	one still remembers, so the lift lands on the far tail; the white head and
+	near trail stay byte-identical and red saturation does not grow.
+	"""
+	if not gain:
+		return red
+	return cv2.add(red, cv2.convertScaleAbs(cv2.subtract(d2, d1), alpha=float(gain)))
+
+
 class MotionRenderer:
 	"""Stateful holder of prev_frames[3] (grayscale EMAs), same semantics as the
 	annotation/batch chain. step() must be called once per sampled frame.
@@ -93,7 +106,7 @@ class MotionRenderer:
 			red = cv2.addWeighted(gr, lw, d2, m[0], g)
 		if self.tb_gain:
 			# d2-d1 只在快参考已遗忘、慢参考仍记得的旧段为正，故只提尾端不动白头
-			red = cv2.add(red, cv2.convertScaleAbs(cv2.subtract(d2, d1), alpha=self.tb_gain))
+			red = add_tail_bonus(red, d2, d1, self.tb_gain)
 		cv2.merge((blue, green, red), dst=out[s])
 
 	def step(self, gray):
@@ -151,7 +164,7 @@ def _reference(gray_seq, strategy, expA, expB, lum_weight, mul, tail, gamma, tb_
 			g2 = cv2.addWeighted(gray, lum_weight, diffs[1], mul[1], gamma)
 			r = cv2.addWeighted(gray, lum_weight, diffs[2], mul[0], gamma)
 		if tb_gain:
-			r = cv2.add(r, cv2.convertScaleAbs(cv2.subtract(diffs[2], diffs[1]), alpha=tb_gain))
+			r = add_tail_bonus(r, diffs[2], diffs[1], tb_gain)
 		out.append(cv2.merge((b, g2, r)).astype(np.uint8))
 	return out
 

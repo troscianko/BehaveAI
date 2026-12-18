@@ -22,6 +22,7 @@ import sys
 import time
 from collections import deque
 import box_geometry as bg
+from motion_render import add_tail_bonus
 
 # optional GUI prompt if INI not supplied
 try:
@@ -68,6 +69,7 @@ def load_config(config_path):
 		params['chromatic_tail_only'] = config['DEFAULT'].get('chromatic_tail_only', 'false').lower()
 		params['lum_weight'] = float(config['DEFAULT'].get('lum_weight', '0.7'))
 		params['rgb_multipliers'] = [float(x) for x in config['DEFAULT'].get('rgb_multipliers', '2,2,2').split(',')]
+		params['tail_red_bonus'] = float(config['DEFAULT'].get('tail_red_bonus', '0'))
 		params['frame_skip'] = int(config['DEFAULT'].get('frame_skip', '0'))
 		params['motion_threshold'] = -1 * int(config['DEFAULT'].get('motion_threshold', '0'))
 		params['motion_blocks_static'] = config['DEFAULT'].get('motion_blocks_static', 'false').lower()
@@ -214,6 +216,9 @@ def generate_base_images(video_path, frame_num, params):
 		blue = cv2.addWeighted(gray, params['lum_weight'], diffs[0], params['rgb_multipliers'][2], params['motion_threshold'])
 		green = cv2.addWeighted(gray, params['lum_weight'], diffs[1], params['rgb_multipliers'][1], params['motion_threshold'])
 		red = cv2.addWeighted(gray, params['lum_weight'], diffs[2], params['rgb_multipliers'][0], params['motion_threshold'])
+
+	if params['tail_red_bonus']:
+		red = add_tail_bonus(red, diffs[2], diffs[1], params['tail_red_bonus'])
 
 	motion_img = cv2.merge([blue, green, red]).astype(np.uint8)
 

@@ -18,6 +18,7 @@ from index_annotations import AnnotationIndex
 import box_geometry as bg
 import anno_suggest
 import video_alias
+from motion_render import add_tail_bonus
 
 
 # Try to import YOLO
@@ -188,6 +189,7 @@ try:
 	primary_conf_thresh = float(config['DEFAULT'].get('primary_conf_thresh', '0.5'))
 	secondary_conf_thresh = float(config['DEFAULT'].get('secondary_conf_thresh', '0.5'))
 	rgb_multipliers = [float(x) for x in config['DEFAULT']['rgb_multipliers'].split(',')]
+	tail_red_bonus = float(config['DEFAULT'].get('tail_red_bonus', '0'))
 	line_thickness = int(config['DEFAULT'].get('line_thickness', '1'))
 	font_size = float(config['DEFAULT'].get('font_size', '0.5'))
 	# ~ cross_blocking = config['DEFAULT']['cross_blocking'].lower()
@@ -2173,6 +2175,8 @@ class AnnotatorTk:
 						blue = cv2.addWeighted(gray, lum_weight, diffs[0], rgb_multipliers[2], motion_threshold)
 						green = cv2.addWeighted(gray, lum_weight, diffs[1], rgb_multipliers[1], motion_threshold)
 						red = cv2.addWeighted(gray, lum_weight, diffs[2], rgb_multipliers[0], motion_threshold)
+					if tail_red_bonus:
+						red = add_tail_bonus(red, diffs[2], diffs[1], tail_red_bonus)
 					motion_image = cv2.merge((blue, green, red)).astype(np.uint8)
 					original_frame = motion_image.copy()
 					
