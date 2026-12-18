@@ -313,6 +313,19 @@ motion/static 两条 work 项会重复灰框与写盘。优化（提交 `52b0b6a
 generate` / `Video not found` / `Insufficient`），`Elapsed 1150.1 s`（19.2 分钟），与估算一致。
 抽查 drone100 的 245、395、2932（off-1 → 目标 2931）：现场重渲染与磁盘图 md5 **完全一致**。
 
+### T10 建库完成（2026-12-18 19:55）
+
+- 备份：`_bk_detect_crops_640_20261218-193446`（437M = 437M，2906/560 张，抽样 md5 一致）。
+- 建库：2039 帧 → **4267 窗**（target 2587 + bg 1680）；bg 纯度除名 12011、同原点去重 10115。
+  GT 3050 = kept_unique **3027** + dropped **23**；kept 行 3220（多窗引用 193）；labels 行数吻合；尺寸异常 0。
+- 对账 `qc_grid_review --audit`：`ok=true`、orphans 0、stale 0、**uncovered_frames 0 / uncovered_rows 0**。
+- 旧窗由 `sweep_stale` 移入 `detect_crops_640/_stale/20261218-195512/`（1766 张，含 jinan 与 bird_0101 的旧窗；
+  同盘移动可回滚，另有整库备份）。
+- 磁盘张数：train 3562 / val 705。
+- **v9 @ 新 val**（域偏移基线）：mAP50 **0.6954** / mAP50-95 **0.3023** / P 0.6855 / R 0.6908；
+  drone mAP50 0.6182（support 216）、bird 0.7727（281）。对比 v9@旧val 0.9228 即改域代价。
+- v10：`crop_motion_pure_v10`，yolo26n 冷启动、100 epochs、batch 16、imgsz 640、seed 0。
+
 ### 待办
 
 - ~~坏视频 `bird_20260610145113980_0101` 的处置~~ → 复验后撤销排除，已用 `--other-as-n` 按 N 重渲染 53 帧
