@@ -23,6 +23,7 @@ import sys
 import cv2
 
 from proposal import hot_proposals, HOT_THRESH, MIN_AREA
+import video_alias
 
 CROP = 224
 MATCH_PAD = 8  # px expansion of GT box for the "proposal center inside" test
@@ -176,6 +177,7 @@ def load_config(ini_path):
 		'input_dir': resolve_project_path(os.path.dirname(os.path.abspath(ini_path)),
 		                                  d.get('input_dir'), 'input'),
 		'motion_classes': motion_classes,
+		'video_aliases': video_alias.parse_aliases(d.get('video_label_aliases', '')),
 		'render': {k: d.get(k) for k in ('strategy', 'expA', 'expB', 'lum_weight',
 		                                  'rgb_multipliers', 'frame_skip',
 		                                  'motion_threshold', 'chromatic_tail_only')},

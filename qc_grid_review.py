@@ -30,6 +30,7 @@ import cv2
 import numpy as np
 
 import box_geometry as bg
+import video_alias as va
 
 CONTRAST_MODES = ('gamma', 'strong', 'raw')
 MAN_HEADER = ['video', 'frame', 'split', 'win_x0', 'win_y0', 'gt_idx', 'label',
@@ -773,6 +774,13 @@ def _draw_boxes(out, boxes, sel, ox, oy, k, orphans=()):
 			cv2.drawMarker(out, ((x1 + x2) // 2, (y1 + y2) // 2), col, cv2.MARKER_CROSS, 22, 1)
 
 
+def _cell_meta(w, rev):
+	"""OSD 显示实际视频名 + 帧号 @窗原点。
+	manifest 的 video 列是 video_label_aliases 映射后的 GT 前缀，用户认不出原视频名。"""
+	name = rev.get(w['video'], w['video'])
+	return f'{name} {w["frame"]}@{w["x0"]},{w["y0"]}'
+
+
 def render_cell(img, boxes, sel, mode, meta='', cell=640, hovered=False, orphans=(), base=None, preview=None):
 	out = (base if base is not None else stretch(img, mode)).copy()
 	H, W = out.shape[:2]
@@ -784,7 +792,7 @@ def render_cell(img, boxes, sel, mode, meta='', cell=640, hovered=False, orphans
 		cv2.putText(out, 'bg', (W - 40, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (120, 120, 120), 1, cv2.LINE_AA)
 	if meta:
 		tw = cv2.getTextSize(meta, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)[0][0]
-		cv2.rectangle(out, (0, 0), (tw + 10, 20), (0, 0, 0), -1)
+		cv2.rectangle(out, (0, 0), (min(tw + 10, W - 1), 20), (0, 0, 0), -1)
 		cv2.putText(out, meta, (5, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 220, 255), 1, cv2.LINE_AA)
 	cv2.rectangle(out, (0, 0), (W - 1, H - 1), SEL_COLOR if hovered else (70, 70, 70), 1)
 	if cell != W:
@@ -896,6 +904,13 @@ def _selftest():
 	# T1 跨 split 回映射：窗在 val，GT 在 train
 	w10 = by['vidA_10_0_0.jpg']
 	assert w10['split'] == 'val' and w10['gt_split'] == 'train', w10
+
+	# T40 OSD 用实际视频名 + 帧号 @窗原点；未配别名时回落到 GT 前缀
+	rev = va.reverse_aliases(va.parse_aliases('new_v_0103:vidA, new_w_0104:vidB'))
+	assert _cell_meta({'base': 'vidA_10', 'frame': 10, 'x0': 0, 'y0': 0, 'video': 'vidA'}, rev) == \
+		'new_v_0103 10@0,0'
+	assert _cell_meta({'base': 'vidC_11', 'frame': 11, 'x0': 1, 'y0': 2, 'video': 'vidC'}, {}) == \
+		'vidC 11@1,2'
 	assert w10['gt_path'].endswith('annot_motion/labels/train/vidA_10.txt'), w10['gt_path']
 
 	# T2 gt_idx -> 文件行号（首行无效，故 0->1, 1->2）
@@ -1436,6 +1451,7 @@ def smoke(args, cfg, out):
 		print('队列为空')
 		return 1
 	CELL, COLS, ROWS = args.cell, args.cols, args.rows
+	rev = va.reverse_aliases(cfg.get('video_aliases') or {})
 	pages = paginate(wins, COLS * ROWS)
 	pi = max(0, min(args.page, len(pages) - 1))
 	page = pages[pi]
@@ -1445,7 +1461,7 @@ def smoke(args, cfg, out):
 	for i, w in enumerate(page):
 		sel = 0 if i == sel_cell else None
 		orph = tuple(box_orphan(w, b, models) for b in w['boxes'])
-		meta = f'{w["base"]} @{w["x0"]},{w["y0"]}'
+		meta = _cell_meta(w, rev)
 		c = (_placeholder(CELL, w['file']) if imgs[i] is None else
 		     render_cell(imgs[i], w['boxes'], sel, args.contrast, meta=meta, cell=CELL,
 		                 hovered=(i == sel_cell), orphans=orph))
@@ -1505,6 +1521,7 @@ def gui(args, cfg, drive=None):
 
 	root = tk.Tk()
 	root.title('窗库快速复核 — 悬停改框，双写 GT')
+	rev = va.reverse_aliases(cfg.get('video_aliases') or {})
 	CELL = args.cell
 	COLS, ROWS = args.cols, args.rows
 	CELL = max(160, min(CELL, (root.winfo_screenwidth() - PANEL_W - 80) // COLS,
@@ -1570,7 +1587,7 @@ def gui(args, cfg, drive=None):
 		d = app['drag']
 		preview = (d['x0'], d['y0'], d['x1'], d['y1']) if d and d['cell'] == i else None
 		return render_cell(state['imgs'][i], w['boxes'], sel, app['mode'],
-		                   meta=f'{w["base"]} @{w["x0"]},{w["y0"]}', cell=CELL,
+		                   meta=_cell_meta(w, rev), cell=CELL,
 		                   hovered=(app['hover'] == i), orphans=orph,
 		                   base=stretched(i, app['mode']), preview=preview)
 
