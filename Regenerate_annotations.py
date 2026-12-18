@@ -116,33 +116,29 @@ def load_config(config_path):
 # Image processing helpers (unchanged logic besides small improvements)
 # -----------------------
 
-def generate_base_images(video_path, frame_num, params):
-	"""
-	Generate static and motion images for a specific video frame.
-	frame_num is interpreted as the LAST frame of the motion window to mimic the annotator.
-	Returns (static_img_bgr, motion_img_bgr) or (None, None) on failure.
-	"""
+def _collect_window(video_path, frame_num, params):
+	"""Return (collected_bgr, total_frames). collected's LAST element must be frame
+	frame_num — `--probe-video` is the gate for that claim."""
 	cap = cv2.VideoCapture(video_path)
 	if not cap.isOpened():
 		print(f"Error opening video: {video_path}")
-		return None, None
+		return None, 0
 
 	total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 	if total_frames <= 0:
 		print(f"Video appears empty or unreadable: {video_path}")
 		cap.release()
-		return None, None
+		return None, 0
 
 	step = params['frame_skip'] + 1
 	base_N = params.get('base_frame_window', 4)
 
 	# compute start so last appended index should equal frame_num
-	start_frame = int(frame_num - (base_N - 1) * step)
-	start_frame = max(0, start_frame)
+	start_frame = max(0, int(frame_num - (base_N - 1) * step))
 	if start_frame > total_frames - 1:
 		print(f"Start frame {start_frame} beyond video length ({total_frames}) for {video_path}")
 		cap.release()
-		return None, None
+		return None, total_frames
 
 	cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
 	collected = []
@@ -162,9 +158,68 @@ def generate_base_images(video_path, frame_num, params):
 		read_count += 1
 		idx += 1
 
+	cap.release()
 	if not collected:
-		cap.release()
 		print(f"Could not collect frames for target {frame_num} (start {start_frame}) in {video_path}")
+		return None, total_frames
+	return collected, total_frames
+
+
+def _probe_alignment(video_path, ini_path, n=9):
+	"""取窗末帧必须等于顺序解码的第 N 帧。基准不用 seek（seek 正是被测对象）。"""
+	import hashlib
+	params, _ = load_config(ini_path)
+	cap = cv2.VideoCapture(video_path)
+	nf = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+	cap.release()
+	base_N = params.get('base_frame_window', 4)
+	step = params['frame_skip'] + 1
+	lo = (base_N - 1) * step
+	ns = [int(round(lo + i * (nf - lo - 2) / (n - 1))) for i in range(n)]
+	want = set()
+	for x in ns:
+		want.update([x, x - 1])
+	seq = {}
+	cap = cv2.VideoCapture(video_path)
+	i = 0
+	while i <= max(want):
+		ok, fr = cap.read()
+		if not ok:
+			break
+		if i in want:
+			seq[i] = hashlib.md5(fr.tobytes()).hexdigest()
+		i += 1
+	cap.release()
+	print(f'# {os.path.basename(video_path)}  总帧 {nf}  base_N {base_N}  step {step}')
+	print('| 标称帧 | 读到帧数 | 末帧 |')
+	print('|---|---|---|')
+	bad = []
+	for x in ns:
+		col, _ = _collect_window(video_path, x, params)
+		if not col:
+			print(f'| {x} | 0 | 取窗失败 |')
+			bad.append(x)
+			continue
+		h = hashlib.md5(col[-1].tobytes()).hexdigest()
+		tag = 'ok' if h == seq.get(x) else ('off-1' if h == seq.get(x - 1) else 'other')
+		if tag != 'ok':
+			bad.append(x)
+		print(f'| {x} | {len(col)} | {tag} |')
+	if bad:
+		print(f'FAIL: {len(bad)}/{len(ns)} 采样点错位，最早 {min(bad)}')
+		return 1
+	print('ok')
+	return 0
+
+
+def generate_base_images(video_path, frame_num, params):
+	"""
+	Generate static and motion images for a specific video frame.
+	frame_num is interpreted as the LAST frame of the motion window to mimic the annotator.
+	Returns (static_img_bgr, motion_img_bgr) or (None, None) on failure.
+	"""
+	collected, total_frames = _collect_window(video_path, frame_num, params)
+	if not collected:
 		return None, None
 
 	# Process collected frames to produce diffs for the last frame
@@ -222,7 +277,6 @@ def generate_base_images(video_path, frame_num, params):
 
 	motion_img = cv2.merge([blue, green, red]).astype(np.uint8)
 
-	cap.release()
 	return static_img, motion_img
 
 
@@ -549,6 +603,14 @@ def choose_ini_path_via_dialog():
 	return path
 
 if __name__ == "__main__":
+	if len(sys.argv) > 1 and sys.argv[1] == '--probe-video':
+		if len(sys.argv) < 4:
+			print("usage: --probe-video VIDEO --ini INI [--n N]")
+			sys.exit(2)
+		_vp = os.path.abspath(sys.argv[2])
+		_ini = os.path.abspath(sys.argv[sys.argv.index('--ini') + 1])
+		_n = int(sys.argv[sys.argv.index('--n') + 1]) if '--n' in sys.argv else 9
+		sys.exit(_probe_alignment(_vp, _ini, _n))
 	# Determine config_path from command-line or prompt
 	if len(sys.argv) > 1:
 		arg = os.path.abspath(sys.argv[1])
