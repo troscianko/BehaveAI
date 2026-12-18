@@ -116,18 +116,48 @@ def load_config(config_path):
 # Image processing helpers (unchanged logic besides small improvements)
 # -----------------------
 
+_SEQ = {}  # video_path -> [cap, next_frame_ptr]; at most one entry (4K decoders are heavy)
+
+
+def _seq_cap(video_path):
+	"""Persistent decoder advanced by reading, never by seeking to an arbitrary frame.
+
+	cv2.VideoCapture.set(CAP_PROP_POS_FRAMES, n) lands one frame early in the later
+	part of these 4K mp4s, so the window's last frame came out N-1 while labels were
+	saved as N. Same approach as crop_dataset.write_crops: advance-read forward, and
+	restart from 0 only when the target is behind the pointer.
+	"""
+	ent = _SEQ.get(video_path)
+	if ent is None:
+		for old in list(_SEQ):
+			_SEQ[old][0].release()
+			del _SEQ[old]
+		cap = cv2.VideoCapture(video_path)
+		if not cap.isOpened():
+			return None
+		ent = [cap, 0]
+		_SEQ[video_path] = ent
+	return ent
+
+
+def _seq_close_all():
+	for ent in _SEQ.values():
+		ent[0].release()
+	_SEQ.clear()
+
+
 def _collect_window(video_path, frame_num, params):
 	"""Return (collected_bgr, total_frames). collected's LAST element must be frame
 	frame_num — `--probe-video` is the gate for that claim."""
-	cap = cv2.VideoCapture(video_path)
-	if not cap.isOpened():
+	ent = _seq_cap(video_path)
+	if ent is None:
 		print(f"Error opening video: {video_path}")
 		return None, 0
+	cap, ptr = ent
 
 	total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 	if total_frames <= 0:
 		print(f"Video appears empty or unreadable: {video_path}")
-		cap.release()
 		return None, 0
 
 	step = params['frame_skip'] + 1
@@ -137,17 +167,20 @@ def _collect_window(video_path, frame_num, params):
 	start_frame = max(0, int(frame_num - (base_N - 1) * step))
 	if start_frame > total_frames - 1:
 		print(f"Start frame {start_frame} beyond video length ({total_frames}) for {video_path}")
-		cap.release()
 		return None, total_frames
 
-	cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+	if ptr > start_frame:
+		cap.set(cv2.CAP_PROP_POS_FRAMES, 0)  # frame 0 is a keyframe: reliable
+		ptr = 0
+	while ptr < start_frame:
+		ok, _ = cap.read()
+		if not ok:
+			break
+		ptr += 1
+
 	collected = []
 	read_count = 0
-	idx = start_frame
-	# safety limit: don't try more than frame_window + some slack
-	max_reads = params['frame_window'] + 10
-
-	while len(collected) < base_N and idx <= total_frames - 1 and read_count <= max_reads:
+	while len(collected) < base_N and ptr <= total_frames - 1:
 		ret, frame = cap.read()
 		if not ret:
 			break
@@ -156,9 +189,9 @@ def _collect_window(video_path, frame_num, params):
 				frame = cv2.resize(frame, None, fx=params['scale_factor'], fy=params['scale_factor'])
 			collected.append(frame.copy())
 		read_count += 1
-		idx += 1
+		ptr += 1
+	ent[1] = ptr
 
-	cap.release()
 	if not collected:
 		print(f"Could not collect frames for target {frame_num} (start {start_frame}) in {video_path}")
 		return None, total_frames
@@ -205,6 +238,7 @@ def _probe_alignment(video_path, ini_path, n=9):
 		if tag != 'ok':
 			bad.append(x)
 		print(f'| {x} | {len(col)} | {tag} |')
+	_seq_close_all()
 	if bad:
 		print(f'FAIL: {len(bad)}/{len(ns)} 采样点错位，最早 {min(bad)}')
 		return 1
@@ -585,6 +619,7 @@ def regenerate_annotations(config_path):
 			regenerate_crops_for_frame(video_name, frame_num, img_w, img_h, static_label_path, motion_label_path,
 										static_final, motion_final, params)
 
+	_seq_close_all()
 	print("Regeneration loop complete.")
 
 
