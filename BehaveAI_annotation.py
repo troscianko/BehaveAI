@@ -16,6 +16,10 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageTk
 from index_annotations import AnnotationIndex
 import box_geometry as bg
+import anno_suggest
+import video_alias
+from motion_render import add_tail_bonus
+from anno_navcache import NavCache
 
 
 # Try to import YOLO
@@ -186,6 +190,7 @@ try:
 	primary_conf_thresh = float(config['DEFAULT'].get('primary_conf_thresh', '0.5'))
 	secondary_conf_thresh = float(config['DEFAULT'].get('secondary_conf_thresh', '0.5'))
 	rgb_multipliers = [float(x) for x in config['DEFAULT']['rgb_multipliers'].split(',')]
+	tail_red_bonus = float(config['DEFAULT'].get('tail_red_bonus', '0'))
 	line_thickness = int(config['DEFAULT'].get('line_thickness', '1'))
 	font_size = float(config['DEFAULT'].get('font_size', '0.5'))
 	# ~ cross_blocking = config['DEFAULT']['cross_blocking'].lower()
@@ -196,6 +201,7 @@ try:
 	save_empty_frames = config['DEFAULT']['save_empty_frames'].lower()
 	frame_skip = int(config['DEFAULT'].get('frame_skip', '0'))
 	motion_threshold = -1 * int(config['DEFAULT'].get('motion_threshold', '0'))
+	suggest_cfg = anno_suggest.resolve_suggest_mode(config['DEFAULT'].get, oriented=oriented)
 	
 except KeyError as e:
 	raise KeyError(f"Missing configuration parameter: {e}")
@@ -208,6 +214,11 @@ if static_blocks_motion not in ('true', 'false'):
 	raise ValueError("static_blocks_motion must be 'true' or 'false'")
 if save_empty_frames not in ('true', 'false'):
 	raise ValueError("save_empty_frames must be 'true' or 'false'")
+
+suggest_mode = suggest_cfg['mode']
+crop_suggest_conf = suggest_cfg['conf']
+crop_suggest_model_path = (resolve_project_path(suggest_cfg['model'], '')
+                           if suggest_mode == 'crop640' else None)
 
 primary_classes_info = list(zip(primary_hotkeys, primary_classes))
 secondary_classes_info = list(zip(secondary_hotkeys, secondary_classes))
@@ -297,6 +308,9 @@ if strategy == 'exponential':
 		frameWindow = 45
 
 raw_buf = deque(maxlen=frameWindow)
+# 已访问帧的渲染结果缓存：来回切帧免解码免渲染。只缓存背景图，boxes 另行加载，
+# 故标注编辑不会污染缓存。帧语义完全不变（含 seek 的既有偏移），只是不再重算。
+nav_cache = NavCache(int(config['DEFAULT'].get('nav_cache_frames', '4')))
 frameWindow = frameWindow * (frame_skip + 1)
 frame_number = min(max(frameWindow - 1, 0), total_frames - 1)
 frame_updated = True
@@ -309,6 +323,22 @@ fr = None
 motion_image = None
 
 video_label = os.path.splitext(os.path.basename(video_path))[0]
+# 视频被重命名后，靠 ini 别名映射回旧 GT 前缀；读写都用映射后的名字，
+# 否则已标帧显示为空、会重标出同一物理帧的第二套 GT。
+video_aliases = video_alias.parse_aliases(config['DEFAULT'].get('video_label_aliases', ''))
+if video_aliases:
+	_known = set()
+	for _d in (motion_train_labels_dir, motion_val_labels_dir):
+		_p = os.path.join(project_dir, _d)
+		if os.path.isdir(_p):
+			_known |= {fn[:-4].rsplit('_', 1)[0] for fn in os.listdir(_p) if fn.endswith('.txt')}
+	_missing = video_alias.unmatched_targets(video_aliases, _known)
+	if _missing:
+		print(f'WARN: 别名目标在 GT 里没有任何帧（多半是笔误）: {_missing}')
+	_resolved = video_alias.resolve_video_label(video_label, video_aliases)
+	if _resolved != video_label:
+		print(f'video_label 别名生效: {video_label} -> {_resolved}')
+	video_label = _resolved
 
 bottom_bar_height = int(20 + font_size * 20)
 grey_mode = False
@@ -342,6 +372,24 @@ if YOLO is not None:
 			print("Failed to load primary motion model:", e)
 	elif primary_motion_classes[0] != '0':
 		print(f"WARN: motion model not found at {primary_motion_model_path} - motion suggestion boxes disabled")
+
+# crop640 建议框：显式选了这条路就不许静默回退，缺件/类名不符一律退出
+model_crop_motion = None
+crop_suggest_cb = None
+if suggest_mode == 'crop640':
+	if YOLO is None:
+		raise SystemExit('motion_suggest_mode=crop640 需要 ultralytics，当前不可用')
+	if not os.path.exists(crop_suggest_model_path):
+		raise SystemExit(f'crop 建议件不存在: {crop_suggest_model_path}')
+	model_crop_motion = YOLO(crop_suggest_model_path)
+	try:
+		crop_suggest_cb = anno_suggest.make_ultralytics_cb(
+			model_crop_motion, crop_suggest_conf, primary_motion_classes)
+	except ValueError as e:
+		raise SystemExit(str(e))
+	print(f'motion 建议框: crop640  件={crop_suggest_model_path}  conf={crop_suggest_conf}')
+else:
+	print('motion 建议框: fullframe（默认）')
 
 secondary_static_models = {}
 secondary_motion_models = {}
@@ -599,7 +647,14 @@ def auto_annotate_local():
 									'primary_conf': conf, 'source': 'static'})
 
 	# Primary motion detection
-	if primary_motion_classes[0] != '0' and model_motion is not None:
+	# crop640 路的窗几何走 crop_detect_suggestions 默认值（640/320/60/50/nms0.5），
+	# 与 build_detect_crops 建库口径逐字一致——改了就会让推理见到训练没见过的窗。
+	if primary_motion_classes[0] != '0' and suggest_mode == 'crop640':
+		for conf, cls_name, x1, y1, x2, y2 in anno_suggest.crop_detect_suggestions(
+				motion_image, crop_suggest_cb, conf_min=crop_suggest_conf):
+			all_detections.append({'coords': (x1, y1, x2, y2), 'primary_class': cls_name,
+									'primary_conf': conf, 'source': 'motion'})
+	elif primary_motion_classes[0] != '0' and model_motion is not None:
 		results_motion = model_motion.predict(motion_image, conf=primary_conf_thresh, verbose=False)
 		for box in results_motion[0].boxes:
 			class_idx = int(box.cls[0])
@@ -961,6 +1016,25 @@ def _save_annotation_oriented():
 
 	print(f"Saved #{annot_count} frame {frame_number} -> {annot_type}")
 	annot_count += 1
+
+
+def _load_labels_or_suggest(fr, original_frame):
+	"""加载该帧已存标注；无标注则跑建议。返回是否需要重绘。
+
+	抽成单一实现，供"新渲染"与"缓存命中"两条路共用，避免两份逻辑漂移。
+	"""
+	global boxes, grey_boxes, last_anim_draw
+	try:
+		base = f"{video_label}_{frame_number}"
+		boxes, grey_boxes = annotation_index.load_labels_for_basename(base, fr, original_frame)
+	except Exception as e:
+		print("Error loading saved annotations for", f"{video_label}_{frame_number},", e)
+	if boxes or grey_boxes:
+		return False
+	if auto_ann_switch == 1:
+		auto_annotate_local()
+	last_anim_draw = time.time()
+	return True
 
 
 def save_annotation():
@@ -2072,7 +2146,14 @@ class AnnotatorTk:
 			step = frame_skip + 1
 			base_N = raw_buf.maxlen
 			start_frame = last_frame - (base_N - 1) * step
-			if start_frame < 0:
+			_cached = nav_cache.get(last_frame) if start_frame >= 0 else None
+			if _cached is not None:
+				motion_image, fr, _raw = _cached
+				original_frame = motion_image.copy()
+				raw_buf.clear(); raw_buf.extend(_raw)
+				if _load_labels_or_suggest(fr, original_frame):
+					need_ = True
+			elif start_frame < 0:
 				original_frame = np.zeros((video_height, video_width, 3), dtype=np.uint8)
 				fr = original_frame.copy()
 				motion_image = original_frame.copy()
@@ -2124,24 +2205,13 @@ class AnnotatorTk:
 						blue = cv2.addWeighted(gray, lum_weight, diffs[0], rgb_multipliers[2], motion_threshold)
 						green = cv2.addWeighted(gray, lum_weight, diffs[1], rgb_multipliers[1], motion_threshold)
 						red = cv2.addWeighted(gray, lum_weight, diffs[2], rgb_multipliers[0], motion_threshold)
+					if tail_red_bonus:
+						red = add_tail_bonus(red, diffs[2], diffs[1], tail_red_bonus)
 					motion_image = cv2.merge((blue, green, red)).astype(np.uint8)
 					original_frame = motion_image.copy()
-					
-
-					try:
-						base = f"{video_label}_{frame_number}"
-						boxes, grey_boxes = annotation_index.load_labels_for_basename(base, fr, original_frame)
-					except Exception as e:
-						print("Error loading saved annotations for", f"{video_label}_{frame_number},", e)
-				
-					if boxes or grey_boxes:
-						# ~ print('Annotations found')
-						pass
-					else:
-						if auto_ann_switch == 1:
-							auto_annotate_local()
+					nav_cache.put(last_frame, (motion_image, fr, list(raw_buf)))
+					if _load_labels_or_suggest(fr, original_frame):
 						need_ = True
-						last_anim_draw = time.time()
 					
 		else:
 			if (now - last_mouse_move) > ANIM_STILL_THRESHOLD and (now - last_anim_draw) >= ANIM_DT:

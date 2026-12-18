@@ -125,6 +125,70 @@ def list_to_field(lst):
 	return ','.join(lst)
 
 
+# ----------------------- 建议框路径开关（纯核） -----------------------
+
+def merge_defaults(existing, managed):
+	"""GUI 只覆盖它托管的键，未托管键一律保留。
+	从空字典重建会把 video_label_aliases 这类没有控件的配置抹掉（实测 4 个键）。"""
+	out = dict(existing)
+	out.update(managed)
+	return out
+
+
+def suggest_fields_from_ini(d):
+	return {
+		'motion_suggest_mode': str(d.get('motion_suggest_mode', 'fullframe')).strip().lower(),
+		'crop_suggest_model': str(d.get('crop_suggest_model', 'runs/crop_motion_pure/weights/best.pt')).strip(),
+		'crop_suggest_conf': float(d.get('crop_suggest_conf', '0.25')),
+	}
+
+
+def suggest_fields_to_ini(mode, model, conf, oriented=False):
+	"""校验后返回三个 ini 键。校验复用 Annotate 启动闸的同一语义，不另造一套。"""
+	import anno_suggest
+	raw = {'motion_suggest_mode': str(mode).strip(),
+	       'crop_suggest_model': str(model).strip(),
+	       'crop_suggest_conf': str(conf)}
+	anno_suggest.resolve_suggest_mode(lambda k, dv=None: raw.get(k, dv), oriented=oriented)
+	return raw
+
+
+def _selftest_settings():
+	# S1 未托管键必须逐字保留（旧实现从空字典重建，会抹掉）
+	existing = {'video_label_aliases': 'a:b, c:d', 'x': '1', 'crop_suggest_conf': '0.25'}
+	merged = merge_defaults(existing, {'x': '2'})
+	assert merged['video_label_aliases'] == 'a:b, c:d', merged
+	# S2 托管键以新值覆盖
+	assert merged['x'] == '2' and set(merged) == set(existing), merged
+	assert merge_defaults({}, {'k': 'v'}) == {'k': 'v'}
+	# S3 缺省 -> fullframe + 默认件路径 + 0.25
+	f = suggest_fields_from_ini({})
+	assert f['motion_suggest_mode'] == 'fullframe', f
+	assert f['crop_suggest_conf'] == 0.25 and f['crop_suggest_model'].endswith('crop_motion_pure/weights/best.pt'), f
+	f2 = suggest_fields_from_ini({'motion_suggest_mode': ' CROP640 ', 'crop_suggest_conf': '0.4'})
+	assert f2['motion_suggest_mode'] == 'crop640' and f2['crop_suggest_conf'] == 0.4, f2
+	# S4 crop640 -> 三键齐全
+	o = suggest_fields_to_ini('crop640', 'runs/x/best.pt', 0.3)
+	assert o == {'motion_suggest_mode': 'crop640', 'crop_suggest_model': 'runs/x/best.pt',
+	             'crop_suggest_conf': '0.3'}, o
+	# S5 非法组合 -> 拒绝
+	for args in (('crop', 'p', 0.3), ('crop640', 'p', 1.5), ('crop640', 'p', 0), ('crop640', '', 0.3)):
+		try:
+			suggest_fields_to_ini(*args)
+			raise AssertionError(f'{args} 应被拒绝')
+		except ValueError:
+			pass
+	try:
+		suggest_fields_to_ini('crop640', 'p', 0.3, oriented=True)
+		raise AssertionError('oriented + crop640 应被拒绝')
+	except ValueError:
+		pass
+	# S6 fullframe 下不校验 crop 键
+	assert suggest_fields_to_ini('fullframe', '', 99)['motion_suggest_mode'] == 'fullframe'
+	print('ok')
+	return 0
+
+
 # ----------------------- Class row widget -----------------------
 
 class ClassRow(ttk.Frame):
@@ -568,6 +632,18 @@ class SettingsEditorApp(tk.Tk):
 		self._update_box_shape_dependent_widgets()
 		self._set_dirty()
 
+	def _suggest_fields_checked(self):
+		oriented = box_shape_choice_to_ini(self.box_shape_var.get())[0] == 'oriented'
+		return suggest_fields_to_ini(self.motion_suggest_mode_var.get(),
+									 self.crop_suggest_model_var.get(),
+									 self.crop_suggest_conf_var.get(), oriented=oriented)
+
+	def _sync_suggest_state(self):
+		"""fullframe 下把 crop 两个控件置灰：它们此时不参与推理，免得改了以为生效。"""
+		st = 'disabled' if self.motion_suggest_mode_var.get() != 'crop640' else 'normal'
+		self.crop_model_entry.configure(state=st)
+		self.crop_conf_spin.configure(state=st)
+
 	def _update_box_shape_dependent_widgets(self):
 		oriented = self.box_shape_var.get() != 'boxes'
 		self.primary_classifier_combo['values'] = OBB_CLASSIFIER_OPTIONS if oriented else CLASSIFIER_OPTIONS
@@ -771,6 +847,26 @@ class SettingsEditorApp(tk.Tk):
 		ttk.Combobox(tab3, values=['confidence', 'motion', 'static'], textvariable=self.dominant_source_var, state='readonly').grid(row=10, column=1, sticky='w', padx=8, pady=(8,0))
 		self.dominant_source_var.trace_add('write', lambda *a: self._set_dirty())
 
+		ttk.Label(tab3, text='Motion suggest mode').grid(row=11, column=0, sticky='w', padx=8, pady=(12,0))
+		self.motion_suggest_mode_var = tk.StringVar(value='fullframe')
+		ttk.Combobox(tab3, values=['fullframe', 'crop640'], textvariable=self.motion_suggest_mode_var,
+					 state='readonly', width=12).grid(row=11, column=1, sticky='w', padx=8, pady=(12,0))
+		self.motion_suggest_mode_var.trace_add('write', lambda *a: (self._set_dirty(), self._sync_suggest_state()))
+
+		ttk.Label(tab3, text='Crop suggest model').grid(row=12, column=0, sticky='w', padx=8, pady=(6,0))
+		self.crop_suggest_model_var = tk.StringVar(value='runs/crop_motion_pure/weights/best.pt')
+		self.crop_model_entry = ttk.Entry(tab3, textvariable=self.crop_suggest_model_var, width=60)
+		self.crop_model_entry.grid(row=12, column=1, sticky='we', padx=8)
+		self.crop_suggest_model_var.trace_add('write', lambda *a: self._set_dirty())
+
+		ttk.Label(tab3, text='Crop suggest conf').grid(row=13, column=0, sticky='w', padx=8, pady=(6,0))
+		self.crop_suggest_conf_var = tk.DoubleVar(value=0.25)
+		self.crop_conf_spin = ttk.Spinbox(tab3, from_=0.01, to=0.99, increment=0.01,
+										  textvariable=self.crop_suggest_conf_var, width=6, command=self._set_dirty)
+		self.crop_conf_spin.grid(row=13, column=1, sticky='w', padx=8)
+		ttk.Label(tab3, text='crop640: 热区中心聚类成 4K 原生 640 窗逐窗推理；只支持 box_shape=boxes').grid(
+			row=14, column=0, columnspan=2, sticky='w', padx=8, pady=(4,0))
+
 		self._update_box_shape_dependent_widgets()
 
 
@@ -942,6 +1038,13 @@ class SettingsEditorApp(tk.Tk):
 		self.primary_conf_var.set(float(d.get('primary_conf_thresh', fallback='0.5')))
 		self.secondary_conf_var.set(float(d.get('secondary_conf_thresh', fallback='0.5')))
 		self.dominant_source_var.set(d.get('dominant_source', fallback='motion'))
+		_sf = suggest_fields_from_ini({k: d.get(k, fallback='') for k in
+									   ('motion_suggest_mode', 'crop_suggest_model', 'crop_suggest_conf')
+									   if d.get(k, fallback='') != ''})
+		self.motion_suggest_mode_var.set(_sf['motion_suggest_mode'])
+		self.crop_suggest_model_var.set(_sf['crop_suggest_model'])
+		self.crop_suggest_conf_var.set(_sf['crop_suggest_conf'])
+		self._sync_suggest_state()
 		self._update_box_shape_dependent_widgets()
 		
 
@@ -1168,6 +1271,12 @@ class SettingsEditorApp(tk.Tk):
 
 	def on_save(self):
 		# ---- validation ----
+		try:
+			self._suggest_fields_checked()
+		except ValueError as e:
+			messagebox.showwarning("Invalid motion suggest settings", str(e))
+			return
+
 		hotkey_errors = self._validate_hotkeys()
 		if hotkey_errors:
 			messagebox.showwarning(
@@ -1198,8 +1307,10 @@ class SettingsEditorApp(tk.Tk):
 														   box_shape_warning + "\n\nSave anyway?"):
 			return
 	
-		# ---- build a fresh DEFAULT dict from the current GUI state ----
-		new_default = {}
+		# ---- build DEFAULT from the current GUI state ----
+		# 从现有 defaults 起手：GUI 只覆盖它托管的键，未托管键（如 video_label_aliases）必须保留。
+		# 从空字典重建会把它们整批抹掉。
+		new_default = dict(self.cfg.defaults())
 	
 		ignore_secondary_labels = []
 		
@@ -1234,6 +1345,7 @@ class SettingsEditorApp(tk.Tk):
 		new_default['ignore_secondary'] = ''  # preserve empty default unless you expose it in GUI
 		new_default['save_empty_frames'] = 'true'  # preserve default unless exposed
 		new_default['dominant_source'] = self.dominant_source_var.get()
+		new_default.update(self._suggest_fields_checked())
 		new_default['scale_factor'] = '1.0'
 		new_default['line_thickness'] = str(self.line_thickness_var.get())
 		new_default['font_size'] = str(self.font_size_var.get())
@@ -1409,6 +1521,8 @@ class SettingsEditorApp(tk.Tk):
 			self.save_btn.config(state='normal')
 
 if __name__ == "__main__":
+	if '--selftest' in sys.argv:
+		sys.exit(_selftest_settings())
 	if len(sys.argv) != 2:
 		print(
 			"Usage: python BehaveAI_settings_gui.py "
