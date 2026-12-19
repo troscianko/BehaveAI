@@ -714,7 +714,9 @@ def process_video(file):
 	base = os.path.splitext(os.path.basename(file))[0]
 	cap = cv2.VideoCapture(file)
 	total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-	if not cap.isOpened(): return
+	if not cap.isOpened():
+		print(f"WARNING: could not open {file}, skipping")
+		return
 	w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)*scale_factor)
 	h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)*scale_factor)
 	fps = cap.get(cv2.CAP_PROP_FPS)
@@ -1149,8 +1151,28 @@ def process_video(file):
 	cap.release()
 	writer.release()
 	csv_file.close()
+	# Recomputed here: current_fps is only bound inside the progress branch above, so a
+	# clip that ends before the first progress tick (very short video, few readable
+	# frames) would raise UnboundLocalError on the next line.
+	elapsed = time.time() - start_time
+	current_fps = current_frame / elapsed if elapsed > 0 else 0
 	print(f"Done processing {base} | {current_fps:.1f} FPS")
 
 if __name__ == '__main__':
-	for vid in glob.glob(os.path.join(input_folder, "*.*")):
-		process_video(vid)
+	_videos = glob.glob(os.path.join(input_folder, "*.*"))
+	if not _videos:
+		if not os.path.isdir(input_folder):
+			print(f"WARNING: input directory does not exist: {input_folder}\n"
+				  f"         Check 'input_dir' in your settings file. No video will be processed.")
+		else:
+			print(f"No video found in {input_folder} - nothing to process.")
+	_failed_videos = []
+	for vid in _videos:
+		# One clip that raises must not stop the rest of the batch
+		try:
+			process_video(vid)
+		except Exception as e:
+			print(f"FAILED on {os.path.basename(vid)}: {type(e).__name__}: {e}")
+			_failed_videos.append(os.path.basename(vid))
+	if _failed_videos:
+		print(f"\nWARNING: {len(_failed_videos)} video(s) failed: " + ", ".join(_failed_videos))
