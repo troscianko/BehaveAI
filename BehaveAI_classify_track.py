@@ -108,21 +108,35 @@ def move_to_expected(project_path, run_name="train", runs_root="runs"):
     If a YOLOv2x-style run was just created under runs/.../<run_name>,
     move that run/<run_name> directory into project_path/<run_name>.
     Returns the destination path on success, or None on failure / nothing found.
+
+    This is only a fallback: training is called with an absolute
+    project=project_path and name=run_name, so Ultralytics writes straight to the
+    destination whatever its runs_dir setting is. It must therefore never delete
+    a destination that already holds trained weights, nor do so for a source run
+    that holds none.
     """
+    dst_train = os.path.join(project_path, run_name)  # e.g. model_primary_motion/train
+
+    # The training already landed where it belongs: nothing to import. Moving a
+    # stray older run over it would replace the fresh model.
+    if os.path.exists(os.path.join(dst_train, "weights", "best.pt")):
+        return dst_train
+
     # look first in runs/detect/**/train then in runs/**/train
     candidates = glob.glob(os.path.join(runs_root, "detect", "**", run_name), recursive=True)
     if not candidates:
         candidates = glob.glob(os.path.join(runs_root, "**", run_name), recursive=True)
 
-    # keep only directories
-    candidates = [p for p in candidates if os.path.isdir(p)]
+    # keep only directories that actually hold trained weights, so an empty or
+    # half-written run can never justify deleting the destination
+    candidates = [p for p in candidates
+                  if os.path.isdir(p) and os.path.exists(os.path.join(p, "weights", "best.pt"))]
     if not candidates:
         return None
 
     # pick most recently modified candidate
     candidates = sorted(candidates, key=os.path.getmtime, reverse=True)
     src_train = candidates[0]                     # e.g. runs/detect/2026-02-24_train
-    dst_train = os.path.join(project_path, run_name)  # e.g. model_primary_motion/train
 
     try:
         # remove existing destination so the move yields the expected layout
@@ -476,7 +490,7 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 					data=yaml_path,
 					epochs=epochs,
 					imgsz=imgsz,
-					project=project_path,
+					project=os.path.abspath(project_path),
 					name="train",
 					exist_ok=True,
 					**(extra_train_kwargs or {})
@@ -508,7 +522,8 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 			data=yaml_path,
 			epochs=epochs,
 			imgsz=imgsz,
-			project=project_path,
+			# absolute: a relative project is prefixed with Ultralytics' runs_dir
+			project=os.path.abspath(project_path),
 			name="train",
 			exist_ok=True,
 			**(extra_train_kwargs or {})
