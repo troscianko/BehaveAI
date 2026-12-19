@@ -249,6 +249,23 @@ GOP+PTS 给的是 **真索引**；但既有 off-1 帧的标签描述的是 **N�
 - target=2999（末 packet）两条路径均返回 19 帧，与既有 `_collect_window` 语义一致。
 - 未通过 G1 前未记录任何耗时/提速数字。
 
+### seek 语义修正（2026-12-18 深夜）
+- 实测 `POS_MSEC` 在两类流上行为相反：drone500 关键帧 1525 用精确 PTS 会解出 1526
+  （需 −1 ms）；bird_0101 关键帧 150 必须用精确 PTS（−1 ms 落到 149）。固定偏移不可用。
+- 改为候选 `[PTS, PTS−1, PTS+1]` + 逐帧落点校验、PTS 存精确浮点；selftest 覆盖。
+- 本地 9 支复验：8 `ok` + bird_0101 `fallback`。
+
+### T3 `--gop-fast`（默认关，提交 `8b0276b`）
+- `_collect_window` 前置 GOP 分支；OpenCV 全解码报 RPS/POC 错误的坏流整支禁用并回退。
+- `python3 Regenerate_annotations.py --selftest` → 5 个用例全 `ok`（新增 GOP/回退等价用例）。
+- A/B（临时目录，不覆盖正式产物）：本地 3 支视频 259 帧，motion+static **518/518 字节一致**。
+- 与磁盘图 md5：motion 100% 一致；static 不全等。根因：**39 个 motion label 于 22:28 更新，
+  晚于 19:22 的图片渲染**，而 static 灰块取自 motion label ⇒ 磁盘 static 是旧口径，
+  与快路径无关（frame 65：label 框 234×22，磁盘灰块 159×23）。是否重渲染这批图待用户决定，
+  **G2 的“对磁盘 md5”门因此未闭合**。
+- 外部盘 `/media/zhengw/thinkplus` 于 23:14 后离线（23/32 视频不可访问），
+  其余 23 支的 G1 复验待盘恢复后重跑。
+
 ---
 
 ## 附：新会话开场语（可直接粘贴）
