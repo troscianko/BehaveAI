@@ -17,6 +17,7 @@ import glob
 import time
 from pathlib import Path
 import re
+from BehaveAI_settings_help import HELP, attach_help, Tooltip
 
 INI_DEFAULT_PATH = os.path.join(os.getcwd(), 'BehaveAI_settings.ini')
 
@@ -156,6 +157,8 @@ class ClassRow(ttk.Frame):
 												   text='ignore secondary',
 												   variable=self.ignore_secondary_var,
 												   command=self._changed)
+
+		Tooltip(self.ignore_secondary_cb, HELP['ignore_secondary'])
 
 		self.remove_btn = ttk.Button(self, text='Remove', command=self._on_remove)
 
@@ -825,6 +828,9 @@ class SettingsEditorApp(tk.Tk):
 		self.save_btn = ttk.Button(bottom, text='Save', command=self.on_save, state='normal')
 		self.save_btn.pack(side='right', padx=(6,0))
 		ttk.Button(bottom, text='Cancel', command=self.on_cancel).pack(side='right')
+
+		# inline help: hover tooltips on parameter captions
+		attach_help(self)
 
 	# ----------------------- File I/O -----------------------
 
