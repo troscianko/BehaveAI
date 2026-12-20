@@ -432,6 +432,16 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 	# Determine whether this is a motion model by naming
 	is_motion_model = ('motion' in model_type.lower()) or ('secondary_motion' in project_path.lower()) or ('primary_motion' in project_path.lower())
 
+	# The motion stream is a false-colour image: colour encodes motion, so colour
+	# augmentation would corrupt the signal. Turn off Ultralytics' HSV jitter
+	# (detection and classification) and, for classification, the auto_augment policy
+	# (default 'randaugment' recolours via Color/Brightness/Contrast/Posterize/Solarize).
+	# extra_train_kwargs is applied last so callers can still override.
+	train_kwargs = {}
+	if is_motion_model:
+		train_kwargs.update({'hsv_h': 0.0, 'hsv_s': 0.0, 'hsv_v': 0.0, 'auto_augment': None})
+	train_kwargs.update(extra_train_kwargs or {})
+
 	# If model exists: compare recorded image count (train_count.txt) with current dataset
 	if os.path.exists(model_path):
 		if os.path.exists(os.path.join(project_path, 'train_count.txt')):
@@ -479,7 +489,7 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 					project=project_path,
 					name="train",
 					exist_ok=True,
-					**(extra_train_kwargs or {})
+					**train_kwargs
 				)
 				move_to_expected(project_path, run_name="train", runs_root="runs")
 				print(f'Done training {model_type} model')
@@ -511,7 +521,7 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 			project=project_path,
 			name="train",
 			exist_ok=True,
-			**(extra_train_kwargs or {})
+			**train_kwargs
 		)
 		move_to_expected(project_path, run_name="train", runs_root="runs")
 		print(f'Done training {model_type} model')
