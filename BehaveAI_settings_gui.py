@@ -817,6 +817,14 @@ class SettingsEditorApp(tk.Tk):
 		ttk.Label(tab5, text='Font size').pack(anchor='w', pady=(6,0))
 		ttk.Spinbox(tab5, from_=0.1, to=5.0, increment=0.1, textvariable=self.font_size_var, width=6, command=self._set_dirty).pack(anchor='w')
 
+		self.scale_boxes_to_display_var = tk.BooleanVar(value=False)
+		ttk.Checkbutton(tab5, text='Keep box lines and labels the same size on screen (annotation)',
+						variable=self.scale_boxes_to_display_var, command=self._set_dirty).pack(anchor='w', pady=(6,0))
+
+		self.buttons_per_row_var = tk.IntVar(value=0)
+		ttk.Label(tab5, text='Class buttons per row in annotation (0 = one row)').pack(anchor='w', pady=(6,0))
+		ttk.Spinbox(tab5, from_=0, to=50, textvariable=self.buttons_per_row_var, width=6, command=self._set_dirty).pack(anchor='w')
+
 		# bottom save/cancel
 		bottom = ttk.Frame(self)
 		bottom.pack(side='bottom', fill='x', padx=8, pady=8)
@@ -890,6 +898,8 @@ class SettingsEditorApp(tk.Tk):
 		# viewing
 		self.line_thickness_var.set(int(d.get('line_thickness', fallback='1')))
 		self.font_size_var.set(float(d.get('font_size', fallback='0.6')))
+		self.scale_boxes_to_display_var.set(self._str_to_bool(d.get('scale_boxes_to_display', fallback='false')))
+		self.buttons_per_row_var.set(int(d.get('buttons_per_row', fallback='0')))
 		self.motion_blocks_static_var.set(self._str_to_bool(d.get('motion_blocks_static', fallback='true')))
 		self.static_blocks_motion_var.set(self._str_to_bool(d.get('static_blocks_motion', fallback='false')))
 
@@ -1224,6 +1234,8 @@ class SettingsEditorApp(tk.Tk):
 		new_default['scale_factor'] = '1.0'
 		new_default['line_thickness'] = str(self.line_thickness_var.get())
 		new_default['font_size'] = str(self.font_size_var.get())
+		new_default['scale_boxes_to_display'] = str(self.scale_boxes_to_display_var.get()).lower()
+		new_default['buttons_per_row'] = str(max(0, self.buttons_per_row_var.get()))
 		new_default['val_frequency'] = str(self.val_frequency_var.get())
 	
 		# motion strategy

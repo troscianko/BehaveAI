@@ -188,6 +188,11 @@ try:
 	rgb_multipliers = [float(x) for x in config['DEFAULT']['rgb_multipliers'].split(',')]
 	line_thickness = int(config['DEFAULT'].get('line_thickness', '1'))
 	font_size = float(config['DEFAULT'].get('font_size', '0.5'))
+	# true: box lines and labels keep line_thickness/font_size in *screen* pixels whatever the
+	# video resolution and window size (otherwise they shrink with the video when it is scaled down)
+	scale_boxes_to_display = config['DEFAULT'].get('scale_boxes_to_display', 'false').strip().lower() == 'true'
+	# class buttons per row in the annotation window (0 = all on one row)
+	buttons_per_row = max(0, int(config['DEFAULT'].get('buttons_per_row', '0')))
 	# ~ cross_blocking = config['DEFAULT']['cross_blocking'].lower()
 	iou_thresh = float(config['DEFAULT'].get('iou_thresh', '0.95'))
 	centroid_merge_ratio = float(config['DEFAULT'].get('centroid_merge_ratio', '0.7'))
@@ -660,7 +665,7 @@ def auto_annotate_local():
 
 
 # draw boxes onto a frame copy
-def _draw_oriented_boxes_on_image(out):
+def _draw_oriented_boxes_on_image(out, th, fs):
 	for box in boxes:
 		corners = bg.corners_from_head_tail_width(box['head'], box['tail'], box['width'])
 		primary_cls = box['cls']
@@ -672,7 +677,7 @@ def _draw_oriented_boxes_on_image(out):
 			sec_conf = box.get('sec_conf', -1)
 			scol = secondary_colors[secondary_cls] if (secondary_cls is not None and secondary_cls != -1 and secondary_cls < len(secondary_colors)) else pcol
 
-			outer_th = max(1, line_thickness + 2)
+			outer_th = max(1, th + 2)
 			outer_corners = bg.inset_corners(corners, -outer_th)
 			cv2.polylines(out, [np.array(outer_corners, dtype=np.int32)], True, pcol, outer_th, cv2.LINE_AA)
 
@@ -686,7 +691,7 @@ def _draw_oriented_boxes_on_image(out):
 			if primary_classes[primary_cls] not in ignore_secondary:
 				# Secondary box is nudged outward and drawn a shade thicker than a bare
 				# line_thickness so it isn't visually swallowed by the thicker primary ring.
-				inner_th = max(1, line_thickness + 1)
+				inner_th = max(1, th + 1)
 				inner_corners = bg.inset_corners(corners, -1)
 				cv2.polylines(out, [np.array(inner_corners, dtype=np.int32)], True, scol, inner_th, cv2.LINE_AA)
 
@@ -699,9 +704,9 @@ def _draw_oriented_boxes_on_image(out):
 							pass
 					label.append((label2, scol))
 
-			cv2.circle(out, (int(box['head'][0]), int(box['head'][1])), int(max(3, line_thickness * 2) * 1.5), pcol, -1, cv2.LINE_AA)
+			cv2.circle(out, (int(box['head'][0]), int(box['head'][1])), int(max(3, th * 2) * 1.5), pcol, -1, cv2.LINE_AA)
 			anchor, angle_deg, align = bg.label_anchor_and_angle(corners, box['head'])
-			bg.draw_rotated_text(out, label, anchor, angle_deg, pcol, align=align, font_scale=font_size, thickness=line_thickness)
+			bg.draw_rotated_text(out, label, anchor, angle_deg, pcol, align=align, font_scale=fs, thickness=th)
 		else:
 			label = f"{primary_classes[primary_cls]}"
 			if conf != -1 and conf is not None:
@@ -709,14 +714,14 @@ def _draw_oriented_boxes_on_image(out):
 					label = label + f" {conf:.2f}"
 				except Exception:
 					pass
-			bg.draw_oriented_box(out, corners, box['head'], pcol, thickness=line_thickness, label=label, label_color=pcol)
+			bg.draw_oriented_box(out, corners, box['head'], pcol, thickness=th, label=label, label_color=pcol)
 
 
-def _draw_temp_obb_preview(out, temp_obb):
+def _draw_temp_obb_preview(out, temp_obb, th):
 	stage, head, tail, cursor, width_value, shift_amount = temp_obb
 	if stage == 1 and head is not None and cursor is not None:
-		cv2.line(out, (int(head[0]), int(head[1])), (int(cursor[0]), int(cursor[1])), (255,255,255), max(1, line_thickness))
-		cv2.circle(out, (int(head[0]), int(head[1])), int(max(3, line_thickness * 2) * 1.5), (255,255,255), -1, cv2.LINE_AA)
+		cv2.line(out, (int(head[0]), int(head[1])), (int(cursor[0]), int(cursor[1])), (255,255,255), max(1, th))
+		cv2.circle(out, (int(head[0]), int(head[1])), int(max(3, th * 2) * 1.5), (255,255,255), -1, cv2.LINE_AA)
 		# full-frame crosshair line orthogonal to the current head->cursor (candidate tail) axis,
 		# through the cursor - helps align the tail placement against the rest of the frame,
 		# matching the axis-aligned crosshair shown for square boxes
@@ -728,26 +733,29 @@ def _draw_temp_obb_preview(out, temp_obb):
 			clipped = bg.clip_line_to_rect(cursor, perp, video_width, video_height)
 			if clipped is not None:
 				(x1, y1), (x2, y2) = clipped
-				cv2.line(out, (int(x1), int(y1)), (int(x2), int(y2)), (255,255,255), max(1, line_thickness))
+				cv2.line(out, (int(x1), int(y1)), (int(x2), int(y2)), (255,255,255), max(1, th))
 	elif stage == 2 and head is not None and tail is not None:
 		draw_head, draw_tail = bg.shift_head_tail_sideways(head, tail, shift_amount)
 		corners = bg.corners_from_head_tail_width(draw_head, draw_tail, max(1.0, width_value))
-		bg.draw_oriented_box(out, corners, draw_head, (255,255,255), thickness=max(1, line_thickness))
+		bg.draw_oriented_box(out, corners, draw_head, (255,255,255), thickness=max(1, th))
 
 
-def draw_boxes_on_image(base_img, temp_obb=None):
+def draw_boxes_on_image(base_img, temp_obb=None, thickness=None, font_scale=None):
 	"""
 	Draw hierarchical boxes onto a *copy* of base_img.
 	- Outer rectangle uses primary color (slightly thicker)
 	- Inner rectangle uses secondary color (if present)
 	- Label shows PRIMARY conf SECONDARY conf (primary uppercased)
+	`thickness`/`font_scale` default to line_thickness/font_size (native video pixels).
 	"""
+	th = line_thickness if thickness is None else thickness
+	fs = font_size if font_scale is None else font_scale
 	out = base_img.copy()
 
 	if oriented:
-		_draw_oriented_boxes_on_image(out)
+		_draw_oriented_boxes_on_image(out, th, fs)
 		if temp_obb is not None:
-			_draw_temp_obb_preview(out, temp_obb)
+			_draw_temp_obb_preview(out, temp_obb, th)
 		for gx1, gy1, gx2, gy2 in grey_boxes:
 			overlay = out.copy()
 			cv2.rectangle(overlay, (int(gx1), int(gy1)), (int(gx2), int(gy2)), (128,128,128), -1)
@@ -769,13 +777,13 @@ def draw_boxes_on_image(base_img, temp_obb=None):
 				scol = pcol
 
 			# draw outer box (primary) slightly thicker
-			outer_th = max(1, line_thickness + 2)
+			outer_th = max(1, th + 2)
 			cv2.rectangle(out, (int(x1)-outer_th, int(y1)-outer_th), (int(x2)+outer_th, int(y2)+outer_th), pcol, outer_th)
 
 			# draw inner box (secondary or primary) - nudged outward and a shade thicker than a
 			# bare line_thickness so it isn't visually swallowed by the thicker primary ring.
 			if primary_classes[primary_cls] not in ignore_secondary:
-				inner_th = max(1, line_thickness + 1)
+				inner_th = max(1, th + 1)
 				cv2.rectangle(out, (int(x1)-1, int(y1)-1), (int(x2)+1, int(y2)+1), scol, inner_th)
 
 			# compose label: PRIMARY (upper) [+ conf] in primary colour, then secondary [+ conf] in secondary colour
@@ -796,19 +804,19 @@ def draw_boxes_on_image(base_img, temp_obb=None):
 							pass
 					label_segments.append((label2, scol))
 
-			bg.draw_label_with_background(out, label_segments, int(x1), int(y1), font_size, line_thickness)
+			bg.draw_label_with_background(out, label_segments, int(x1), int(y1), fs, th)
 
 		else:
 			x1, y1, x2, y2, primary_cls, conf = box
 			pcol = primary_colors[primary_cls] if (primary_cls is not None and primary_cls < len(primary_colors)) else (255,255,255)
-			cv2.rectangle(out, (int(x1), int(y1)), (int(x2), int(y2)), pcol, line_thickness)
+			cv2.rectangle(out, (int(x1), int(y1)), (int(x2), int(y2)), pcol, th)
 			label = f"{primary_classes[primary_cls]}"
 			if conf != -1 and conf is not None:
 				try:
 					label = label + f" {conf:.2f}"
 				except Exception:
 					pass
-			cv2.putText(out, label, (int(x1), max(int(y1) - 6, 10)), cv2.FONT_HERSHEY_SIMPLEX, font_size, pcol, line_thickness, cv2.LINE_AA)
+			cv2.putText(out, label, (int(x1), max(int(y1) - 6, 10)), cv2.FONT_HERSHEY_SIMPLEX, fs, pcol, th, cv2.LINE_AA)
 
 	# grey masks (as previously)
 	for gx1, gy1, gx2, gy2 in grey_boxes:
@@ -1230,11 +1238,14 @@ class AnnotatorTk:
 				color_hex = '#%02x%02x%02x' % (bgr[2], bgr[1], bgr[0])
 			btn = tk.Button(self.buttons_frame, text="{} ({})".format(name, primary_classes_info[idx][0]),
 							width=12, relief='raised', command=lambda i=idx: self.select_primary(i))
-			btn.grid(row=0, column=col, padx=2, pady=2)
+			# wrap onto extra rows when buttons_per_row is set (0 = one row)
+			row, column = divmod(col, buttons_per_row) if buttons_per_row else (0, col)
+			btn.grid(row=row, column=column, padx=2, pady=2)
 			self.primary_buttons.append((btn, color_hex, idx))
 			col += 1
+		primary_rows = -(-col // buttons_per_row) if buttons_per_row else 1
 
-		# secondary row
+		# secondary row(s), below the primary ones
 		if hierarchical_mode:
 			col = 0
 			for idx, name in enumerate(secondary_classes):
@@ -1244,7 +1255,8 @@ class AnnotatorTk:
 					color_hex = '#%02x%02x%02x' % (bgr[2], bgr[1], bgr[0])
 				btn = tk.Button(self.buttons_frame, text="{} ({})".format(name, secondary_classes_info[idx][0]),
 								width=12, relief='raised', command=lambda i=idx: self.select_secondary(i))
-				btn.grid(row=1, column=col, padx=2, pady=2)
+				row, column = divmod(col, buttons_per_row) if buttons_per_row else (0, col)
+				btn.grid(row=primary_rows + row, column=column, padx=2, pady=2)
 				self.secondary_buttons.append((btn, color_hex, idx))
 				col += 1
 
@@ -1821,7 +1833,16 @@ class AnnotatorTk:
 				if self.obb_stage == 2:
 					self._update_obb_width_or_shift(cursor_v)
 				temp_obb = (self.obb_stage, self.obb_head, self.obb_tail, cursor_v, self.obb_width_value, self.obb_shift_amount)
-		display = draw_boxes_on_image(base, temp_obb=temp_obb)
+		box_th, box_fs = line_thickness, font_size
+		if scale_boxes_to_display:
+			# boxes are drawn in native video pixels and then resized to the screen, so divide by
+			# that resize factor (main display scale x last canvas-fit scale) to keep them at the
+			# configured size on screen
+			screen_scale = (float(self.display_size[0]) / float(max(1, video_width))) * getattr(self, 'composite_scale', 1.0)
+			if screen_scale > 0:
+				box_th = max(1, int(round(line_thickness / screen_scale)))
+				box_fs = font_size / screen_scale
+		display = draw_boxes_on_image(base, temp_obb=temp_obb, thickness=box_th, font_scale=box_fs)
 	
 		# initial desired main display size (before final uniform scaling)
 		disp_w = max(1, int(self.display_size[0]))
