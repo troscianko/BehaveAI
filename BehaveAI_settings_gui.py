@@ -762,6 +762,15 @@ class SettingsEditorApp(tk.Tk):
 		ttk.Combobox(tab3, values=['confidence', 'motion', 'static'], textvariable=self.dominant_source_var, state='readonly').grid(row=10, column=1, sticky='w', padx=8, pady=(8,0))
 		self.dominant_source_var.trace_add('write', lambda *a: self._set_dirty())
 
+		ttk.Label(tab3, text='Video processing order').grid(row=11, column=0, sticky='w', padx=8, pady=(8,0))
+		self.video_order_var = tk.StringVar(value='name')
+		ttk.Combobox(tab3, values=['name', 'random'], textvariable=self.video_order_var, state='readonly', width=10).grid(row=11, column=1, sticky='w', padx=8, pady=(8,0))
+		self.video_order_var.trace_add('write', lambda *a: self._set_dirty())
+
+		ttk.Label(tab3, text='Video order seed (0 = new order each run)').grid(row=12, column=0, sticky='w', padx=8, pady=(6,0))
+		self.video_order_seed_var = tk.IntVar(value=0)
+		ttk.Spinbox(tab3, from_=0, to=999999, textvariable=self.video_order_seed_var, width=8, command=self._set_dirty).grid(row=12, column=1, sticky='w', padx=8)
+
 		self._update_box_shape_dependent_widgets()
 
 
@@ -930,6 +939,11 @@ class SettingsEditorApp(tk.Tk):
 		self.primary_conf_var.set(float(d.get('primary_conf_thresh', fallback='0.5')))
 		self.secondary_conf_var.set(float(d.get('secondary_conf_thresh', fallback='0.5')))
 		self.dominant_source_var.set(d.get('dominant_source', fallback='motion'))
+		self.video_order_var.set(str(d.get('video_order', fallback='name')).strip().lower() or 'name')
+		try:
+			self.video_order_seed_var.set(int(float(d.get('video_order_seed', fallback='0'))))
+		except ValueError:
+			self.video_order_seed_var.set(0)
 		self._update_box_shape_dependent_widgets()
 		
 
@@ -1221,6 +1235,8 @@ class SettingsEditorApp(tk.Tk):
 		new_default['ignore_secondary'] = ''  # preserve empty default unless you expose it in GUI
 		new_default['save_empty_frames'] = 'true'  # preserve default unless exposed
 		new_default['dominant_source'] = self.dominant_source_var.get()
+		new_default['video_order'] = self.video_order_var.get()
+		new_default['video_order_seed'] = str(self.video_order_seed_var.get())
 		new_default['scale_factor'] = '1.0'
 		new_default['line_thickness'] = str(self.line_thickness_var.get())
 		new_default['font_size'] = str(self.font_size_var.get())
