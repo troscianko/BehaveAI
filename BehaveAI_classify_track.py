@@ -321,6 +321,10 @@ try:
 	merge_aware = config['DEFAULT'].get('merge_aware', 'true').lower() == 'true'
 	line_thickness = int(config['DEFAULT'].get('line_thickness', '1'))
 	font_size = float(config['DEFAULT'].get('font_size', '0.5'))
+	# Whether to write <video>_detected.mp4 (the video copy with boxes drawn on it)
+	# alongside the tracking CSV. On by default, as before; switch off to save disk
+	# space and encoding time when only the CSVs are needed.
+	detection_video_enabled = config['DEFAULT'].get('detection_video_enabled', 'true').lower() == 'true'
 	frame_skip = int(config['DEFAULT'].get('frame_skip', '0'))
 
 	process_noise_pos_ratio = float(config['kalman'].get('process_noise_pos_ratio', '0.05'))
@@ -718,10 +722,12 @@ def process_video(file):
 	w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)*scale_factor)
 	h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)*scale_factor)
 	fps = cap.get(cv2.CAP_PROP_FPS)
-	writer = cv2.VideoWriter(
-		os.path.join(output_folder, base + "_detected.mp4"),
-		cv2.VideoWriter_fourcc(*'mp4v'), fps, (w, h)
-	)
+	writer = None
+	if detection_video_enabled:
+		writer = cv2.VideoWriter(
+			os.path.join(output_folder, base + "_detected.mp4"),
+			cv2.VideoWriter_fourcc(*'mp4v'), fps, (w, h)
+		)
 
 	detect_task = "obb" if oriented else "detect"
 
@@ -1130,7 +1136,8 @@ def process_video(file):
 			cv2.putText(frame, label, (line_thickness*2, label_h + line_thickness*2), 
 					   cv2.FONT_HERSHEY_SIMPLEX, font_size, text_color, line_thickness)
 						   
-			writer.write(frame)
+			if writer is not None:
+				writer.write(frame)
 			
 			if print_tick > progress_update:
 				elapsed = time.time() - start_time
@@ -1147,7 +1154,8 @@ def process_video(file):
 			frame_count = 0
 
 	cap.release()
-	writer.release()
+	if writer is not None:
+		writer.release()
 	csv_file.close()
 	print(f"Done processing {base} | {current_fps:.1f} FPS")
 
