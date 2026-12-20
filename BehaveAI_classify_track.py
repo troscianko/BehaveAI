@@ -7,6 +7,7 @@ from ultralytics import YOLO
 import configparser
 import time
 import shutil
+import gc
 import tkinter as tk
 from tkinter import messagebox, filedialog
 import subprocess
@@ -418,6 +419,25 @@ def count_images_in_dataset(path):
 		return 0
 
 
+def free_gpu_memory():
+	"""Release GPU memory between sequential trainings.
+
+	The pipeline trains several models back-to-back in one process. Callers should
+	`del` their model reference first; this then collects garbage and returns PyTorch's
+	cached CUDA memory, so the next model.train() starts from a clean state (otherwise a
+	later training can fail with CUDA out-of-memory or CUDA context errors).
+	"""
+	gc.collect()
+	try:
+		import torch
+		if torch.cuda.is_available():
+			torch.cuda.synchronize()
+			torch.cuda.empty_cache()
+			torch.cuda.ipc_collect()
+	except Exception as e:
+		print(f"Warning: could not clear CUDA cache: {e}")
+
+
 def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, epochs, imgsz, extra_train_kwargs=None):
 	"""
 	Decide whether to (re)train a model based on existence and image counts.
@@ -481,6 +501,8 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 					exist_ok=True,
 					**(extra_train_kwargs or {})
 				)
+				del model
+				free_gpu_memory()
 				move_to_expected(project_path, run_name="train", runs_root="runs")
 				print(f'Done training {model_type} model')
 				# Update saved train count
@@ -513,6 +535,8 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 			exist_ok=True,
 			**(extra_train_kwargs or {})
 		)
+		del model
+		free_gpu_memory()
 		move_to_expected(project_path, run_name="train", runs_root="runs")
 		print(f'Done training {model_type} model')
 
