@@ -112,31 +112,53 @@ try {
                     $ver = $null
                 }
 
-                if ($ver -and $ver.StartsWith("12")) {
-                    return @{ indexUrl = "https://download.pytorch.org/whl/cu121"; label="cu121" }
-                } elseif ($ver -and $ver.StartsWith("11.8")) {
-                    return @{ indexUrl = "https://download.pytorch.org/whl/cu118"; label="cu118" }
-                } elseif ($ver -and $ver.StartsWith("11.7")) {
-                    return @{ indexUrl = "https://download.pytorch.org/whl/cu117"; label="cu117" }
+                # nvidia-smi reports the highest CUDA version the driver supports, so a newer
+                # driver can run an older wheel. Pick the newest published wheel it supports.
+                # (RTX 50xx / Blackwell GPUs need cu128 or newer.)
+                if ($ver) {
+                    $v = [version]$ver
+                    $wheels = @(
+                        @{ min = [version]"13.5"; label = "cu135" },
+                        @{ min = [version]"13.4"; label = "cu134" },
+                        @{ min = [version]"13.2"; label = "cu132" },
+                        @{ min = [version]"13.0"; label = "cu130" },
+                        @{ min = [version]"12.8"; label = "cu128" },
+                        @{ min = [version]"12.6"; label = "cu126" },
+                        @{ min = [version]"12.4"; label = "cu124" },
+                        @{ min = [version]"12.1"; label = "cu121" },
+                        @{ min = [version]"11.8"; label = "cu118" }
+                    )
+                    foreach ($w in $wheels) {
+                        if ($v -ge $w.min) {
+                            return @{ indexUrl = "https://download.pytorch.org/whl/$($w.label)"; label=$w.label }
+                        }
+                    }
+                    Write-Warning "CUDA $ver is older than any current PyTorch CUDA wheel (11.8). Falling back to CPU-only."
                 } else {
-                    Write-Warning "Could not confidently detect a CUDA version from nvidia-smi. Please choose manually."
-                    # fall through to manual selection
+                    Write-Warning "Could not detect a CUDA version from nvidia-smi. Falling back to CPU-only. Re-run and choose option 3 to pick a CUDA wheel manually."
                 }
+                return @{ indexUrl = "https://download.pytorch.org/whl/cpu"; label="cpu" }
             }
             "3" {
                 Write-Host ""
                 Write-Host "Manual CUDA wheel choices:"
-                Write-Host "  a) cu121 (CUDA 12.1)"
-                Write-Host "  b) cu118 (CUDA 11.8)"
-                Write-Host "  c) cu117 (CUDA 11.7)"
-                Write-Host "  d) cu116 (CUDA 11.6)"
-                $pick = Read-Host "Pick (a/b/c/d) or press Enter for cu118"
+                Write-Host "  a) cu135 (CUDA 13.5)"
+                Write-Host "  b) cu134 (CUDA 13.4)"
+                Write-Host "  c) cu132 (CUDA 13.2)"
+                Write-Host "  d) cu130 (CUDA 13.0)"
+                Write-Host "  e) cu128 (CUDA 12.8, needed for RTX 50xx / Blackwell)"
+                Write-Host "  f) cu126 (CUDA 12.6)"
+                Write-Host "  g) cu118 (CUDA 11.8, older GPUs/drivers)"
+                $pick = Read-Host "Pick (a-g) or press Enter for cu126"
                 switch ($pick) {
-                    "a" { return @{ indexUrl = "https://download.pytorch.org/whl/cu121"; label="cu121" } }
-                    "b" { return @{ indexUrl = "https://download.pytorch.org/whl/cu118"; label="cu118" } }
-                    "c" { return @{ indexUrl = "https://download.pytorch.org/whl/cu117"; label="cu117" } }
-                    "d" { return @{ indexUrl = "https://download.pytorch.org/whl/cu116"; label="cu116" } }
-                    default { return @{ indexUrl = "https://download.pytorch.org/whl/cu118"; label="cu118" } }
+                    "a" { return @{ indexUrl = "https://download.pytorch.org/whl/cu135"; label="cu135" } }
+                    "b" { return @{ indexUrl = "https://download.pytorch.org/whl/cu134"; label="cu134" } }
+                    "c" { return @{ indexUrl = "https://download.pytorch.org/whl/cu132"; label="cu132" } }
+                    "d" { return @{ indexUrl = "https://download.pytorch.org/whl/cu130"; label="cu130" } }
+                    "e" { return @{ indexUrl = "https://download.pytorch.org/whl/cu128"; label="cu128" } }
+                    "f" { return @{ indexUrl = "https://download.pytorch.org/whl/cu126"; label="cu126" } }
+                    "g" { return @{ indexUrl = "https://download.pytorch.org/whl/cu118"; label="cu118" } }
+                    default { return @{ indexUrl = "https://download.pytorch.org/whl/cu126"; label="cu126" } }
                 }
             }
             default {
