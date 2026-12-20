@@ -817,6 +817,13 @@ class SettingsEditorApp(tk.Tk):
 		ttk.Label(tab5, text='Font size').pack(anchor='w', pady=(6,0))
 		ttk.Spinbox(tab5, from_=0.1, to=5.0, increment=0.1, textvariable=self.font_size_var, width=6, command=self._set_dirty).pack(anchor='w')
 
+		# annotation tool navigation
+		ttk.Label(tab5, text='Annotation').pack(anchor='w', pady=(12,0))
+		self.annotation_order_var = tk.StringVar(value='sequential')
+		ttk.Label(tab5, text='Frame order after saving (random: Esc skips a frame)').pack(anchor='w', pady=(6,0))
+		ttk.Combobox(tab5, values=['sequential', 'random'], textvariable=self.annotation_order_var, state='readonly', width=12).pack(anchor='w')
+		self.annotation_order_var.trace_add('write', lambda *a: self._set_dirty())
+
 		# bottom save/cancel
 		bottom = ttk.Frame(self)
 		bottom.pack(side='bottom', fill='x', padx=8, pady=8)
@@ -890,6 +897,7 @@ class SettingsEditorApp(tk.Tk):
 		# viewing
 		self.line_thickness_var.set(int(d.get('line_thickness', fallback='1')))
 		self.font_size_var.set(float(d.get('font_size', fallback='0.6')))
+		self.annotation_order_var.set(d.get('annotation_order', fallback='sequential'))
 		self.motion_blocks_static_var.set(self._str_to_bool(d.get('motion_blocks_static', fallback='true')))
 		self.static_blocks_motion_var.set(self._str_to_bool(d.get('static_blocks_motion', fallback='false')))
 
@@ -1224,6 +1232,7 @@ class SettingsEditorApp(tk.Tk):
 		new_default['scale_factor'] = '1.0'
 		new_default['line_thickness'] = str(self.line_thickness_var.get())
 		new_default['font_size'] = str(self.font_size_var.get())
+		new_default['annotation_order'] = self.annotation_order_var.get()
 		new_default['val_frequency'] = str(self.val_frequency_var.get())
 	
 		# motion strategy
