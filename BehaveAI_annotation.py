@@ -195,6 +195,10 @@ try:
 	static_blocks_motion = config['DEFAULT']['static_blocks_motion'].lower()
 	save_empty_frames = config['DEFAULT']['save_empty_frames'].lower()
 	frame_skip = int(config['DEFAULT'].get('frame_skip', '0'))
+	# 'sequential' (default): Enter saves and moves to the next frame.
+	# 'random': Enter saves and jumps to a random not-yet-annotated frame of the video,
+	# Escape skips to another random frame without saving.
+	annotation_order = config['DEFAULT'].get('annotation_order', 'sequential').strip().lower()
 	motion_threshold = -1 * int(config['DEFAULT'].get('motion_threshold', '0'))
 	
 except KeyError as e:
@@ -208,6 +212,8 @@ if static_blocks_motion not in ('true', 'false'):
 	raise ValueError("static_blocks_motion must be 'true' or 'false'")
 if save_empty_frames not in ('true', 'false'):
 	raise ValueError("save_empty_frames must be 'true' or 'false'")
+if annotation_order not in ('sequential', 'random'):
+	raise ValueError("annotation_order must be 'sequential' or 'random'")
 
 primary_classes_info = list(zip(primary_hotkeys, primary_classes))
 secondary_classes_info = list(zip(secondary_hotkeys, secondary_classes))
@@ -309,6 +315,21 @@ fr = None
 motion_image = None
 
 video_label = os.path.splitext(os.path.basename(video_path))[0]
+
+
+def pick_random_unannotated_frame():
+	"""Return a random frame of the current video that has no saved annotation and has a
+	full motion window before it, or None when every such frame is annotated."""
+	done = annotated_frames_map.get(video_label, set())
+	first = min(max(frameWindow - 1, 0), total_frames - 1)
+	candidates = [f for f in range(first, total_frames) if f not in done and f != frame_number]
+	return random.choice(candidates) if candidates else None
+
+
+if annotation_order == 'random':
+	_start = pick_random_unannotated_frame()
+	if _start is not None:
+		frame_number = _start
 
 bottom_bar_height = int(20 + font_size * 20)
 grey_mode = False
@@ -1212,6 +1233,7 @@ class AnnotatorTk:
 			command=self.on_seek
 		)
 		self.seek.pack(fill='x', expand=True)
+		self.seek.set(frame_number)
 
 		self.buttons_frame = tk.Frame(self.left)
 		self.buttons_frame.pack(side='bottom', fill='x', pady=(4,4))
@@ -1640,6 +1662,9 @@ class AnnotatorTk:
 		if ks == 'Escape':
 			if oriented and self.cancel_obb_draw():
 				self.redraw()
+			elif annotation_order == 'random':
+				# skip this frame without saving
+				self.go_to_random_frame()
 			return
 
 		# Frame step - step larger when Shift is held (event.state & 0x1 tests Shift mask)
@@ -1778,10 +1803,25 @@ class AnnotatorTk:
 		global show_mode
 		show_mode *= -1
 
+	def go_to_random_frame(self):
+		"""Jump to a random not-yet-annotated frame. Returns False if there is none left."""
+		target = pick_random_unannotated_frame()
+		if target is None:
+			print(f"Every frame of {video_label} is annotated.")
+			return False
+		self.seek.set(target)
+		self.on_seek(str(target))
+		return True
+
 	def key_save(self):
 		save_annotation()
 		boxes.clear(); grey_boxes.clear()
 		global frame_number, frame_updated
+		if annotation_order == 'random':
+			# refresh first so the frame just saved is no longer a candidate
+			self.refresh_annotation_index_map()
+			if self.go_to_random_frame():
+				return
 		frame_number = min(frame_number + 1, total_frames - 1)
 		frame_updated = True
 		self.seek.set(frame_number)
