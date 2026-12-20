@@ -17,6 +17,7 @@ import glob
 import time
 from pathlib import Path
 import re
+from behaveai_train_args import parse_train_overrides, load_ultralytics_defaults
 
 INI_DEFAULT_PATH = os.path.join(os.getcwd(), 'BehaveAI_settings.ini')
 
@@ -762,6 +763,33 @@ class SettingsEditorApp(tk.Tk):
 		ttk.Combobox(tab3, values=['confidence', 'motion', 'static'], textvariable=self.dominant_source_var, state='readonly').grid(row=10, column=1, sticky='w', padx=8, pady=(8,0))
 		self.dominant_source_var.trace_add('write', lambda *a: self._set_dirty())
 
+		# Advanced training options (defaults equal Ultralytics' / the previous hard-coded values)
+		ttk.Label(tab3, text='Primary image size (multiple of 32)').grid(row=11, column=0, sticky='w', padx=8, pady=(10,0))
+		self.primary_imgsz_var = tk.IntVar(value=640)
+		ttk.Spinbox(tab3, from_=32, to=4096, increment=32, textvariable=self.primary_imgsz_var, width=8, command=self._set_dirty).grid(row=11, column=1, sticky='w', padx=8, pady=(10,0))
+
+		ttk.Label(tab3, text='Secondary image size (multiple of 32)').grid(row=12, column=0, sticky='w', padx=8, pady=(6,0))
+		self.secondary_imgsz_var = tk.IntVar(value=224)
+		ttk.Spinbox(tab3, from_=32, to=4096, increment=32, textvariable=self.secondary_imgsz_var, width=8, command=self._set_dirty).grid(row=12, column=1, sticky='w', padx=8)
+
+		ttk.Label(tab3, text='Early-stopping patience (epochs)').grid(row=13, column=0, sticky='w', padx=8, pady=(6,0))
+		self.train_patience_var = tk.IntVar(value=100)
+		ttk.Spinbox(tab3, from_=1, to=10000, textvariable=self.train_patience_var, width=8, command=self._set_dirty).grid(row=13, column=1, sticky='w', padx=8)
+
+		ttk.Label(tab3, text='Training data-loader workers').grid(row=14, column=0, sticky='w', padx=8, pady=(6,0))
+		self.train_workers_var = tk.IntVar(value=8)
+		ttk.Spinbox(tab3, from_=0, to=64, textvariable=self.train_workers_var, width=8, command=self._set_dirty).grid(row=14, column=1, sticky='w', padx=8)
+
+		ttk.Label(tab3, text='Extra primary training args (key=value, ...)').grid(row=15, column=0, sticky='w', padx=8, pady=(6,0))
+		self.primary_train_overrides_var = tk.StringVar(value='')
+		ttk.Entry(tab3, textvariable=self.primary_train_overrides_var, width=30).grid(row=15, column=1, sticky='w', padx=8)
+		self.primary_train_overrides_var.trace_add('write', lambda *a: self._set_dirty())
+
+		ttk.Label(tab3, text='Extra secondary training args (key=value, ...)').grid(row=16, column=0, sticky='w', padx=8, pady=(6,0))
+		self.secondary_train_overrides_var = tk.StringVar(value='')
+		ttk.Entry(tab3, textvariable=self.secondary_train_overrides_var, width=30).grid(row=16, column=1, sticky='w', padx=8)
+		self.secondary_train_overrides_var.trace_add('write', lambda *a: self._set_dirty())
+
 		self._update_box_shape_dependent_widgets()
 
 
@@ -930,6 +958,12 @@ class SettingsEditorApp(tk.Tk):
 		self.primary_conf_var.set(float(d.get('primary_conf_thresh', fallback='0.5')))
 		self.secondary_conf_var.set(float(d.get('secondary_conf_thresh', fallback='0.5')))
 		self.dominant_source_var.set(d.get('dominant_source', fallback='motion'))
+		self.primary_imgsz_var.set(self._int_setting(d.get('primary_imgsz', fallback='640'), 640))
+		self.secondary_imgsz_var.set(self._int_setting(d.get('secondary_imgsz', fallback='224'), 224))
+		self.train_patience_var.set(self._int_setting(d.get('train_patience', fallback='100'), 100))
+		self.train_workers_var.set(self._int_setting(d.get('train_workers', fallback='8'), 8))
+		self.primary_train_overrides_var.set(d.get('primary_train_overrides', fallback=''))
+		self.secondary_train_overrides_var.set(d.get('secondary_train_overrides', fallback=''))
 		self._update_box_shape_dependent_widgets()
 		
 
@@ -951,6 +985,14 @@ class SettingsEditorApp(tk.Tk):
 			self.kalman_meas_var.set(0.1)
 
 		self._set_dirty(False)
+
+	@staticmethod
+	def _int_setting(raw, fallback):
+		"""An INI value as an int, or the fallback if it is not a number."""
+		try:
+			return int(float(str(raw).strip()))
+		except (TypeError, ValueError):
+			return fallback
 
 	def _str_to_bool(self, s):
 		if isinstance(s, bool):
@@ -1180,6 +1222,15 @@ class SettingsEditorApp(tk.Tk):
 			)
 			return
 
+		# Typos in the extra training args would otherwise only show up once training starts.
+		train_arg_problems = []
+		known = load_ultralytics_defaults()
+		parse_train_overrides(self.primary_train_overrides_var.get(), 'primary', known, train_arg_problems)
+		parse_train_overrides(self.secondary_train_overrides_var.get(), 'secondary', known, train_arg_problems)
+		if train_arg_problems and not messagebox.askyesno("Training arguments",
+				"These training arguments will be ignored:\n\n" + "\n".join(train_arg_problems) + "\n\nSave anyway?"):
+			return
+
 		box_shape_warning = self._validate_box_shape_classifier()
 		if box_shape_warning and not messagebox.askyesno("Box shape / classifier mismatch",
 														   box_shape_warning + "\n\nSave anyway?"):
@@ -1247,6 +1298,12 @@ class SettingsEditorApp(tk.Tk):
 		new_default['use_ncnn'] = str(self.use_ncnn_var.get()).lower()
 		new_default['primary_conf_thresh'] = str(self.primary_conf_var.get())
 		new_default['secondary_conf_thresh'] = str(self.secondary_conf_var.get())
+		new_default['primary_imgsz'] = str(self.primary_imgsz_var.get())
+		new_default['secondary_imgsz'] = str(self.secondary_imgsz_var.get())
+		new_default['train_patience'] = str(self.train_patience_var.get())
+		new_default['train_workers'] = str(self.train_workers_var.get())
+		new_default['primary_train_overrides'] = self.primary_train_overrides_var.get().strip()
+		new_default['secondary_train_overrides'] = self.secondary_train_overrides_var.get().strip()
 	
 		# tracking - thresholds are ratios of body length, not absolute pixels (kalman_tracker.py)
 		new_default['match_distance_ratio'] = str(self.match_distance_var.get())
