@@ -993,16 +993,17 @@ class SettingsEditorApp(tk.Tk):
 				primary_static_classes = []
 				primary_motion_classes = []
 	
-			# YAML dicts (train/val paths are absolute)
+			# YAML dicts. train/val are relative to the YAML's own directory (the project
+			# dir), so a project copied to another machine keeps working.
 			static_yaml_dict = {
-				'train': os.path.abspath(static_train_images_dir),
-				'val':   os.path.abspath(static_val_images_dir),
+				'train': 'annot_static/images/train',
+				'val':   'annot_static/images/val',
 				'nc':	len(primary_static_classes),
 				'names': primary_static_classes,
 			}
 			motion_yaml_dict = {
-				'train': os.path.abspath(motion_train_images_dir),
-				'val':   os.path.abspath(motion_val_images_dir),
+				'train': 'annot_motion/images/train',
+				'val':   'annot_motion/images/val',
 				'nc':	len(primary_motion_classes),
 				'names': primary_motion_classes,
 			}
