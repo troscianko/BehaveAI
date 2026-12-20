@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 import configparser
 import random
-from collections import deque
+from collections import deque, OrderedDict
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -195,6 +195,8 @@ try:
 	static_blocks_motion = config['DEFAULT']['static_blocks_motion'].lower()
 	save_empty_frames = config['DEFAULT']['save_empty_frames'].lower()
 	frame_skip = int(config['DEFAULT'].get('frame_skip', '0'))
+	# frames to move forward after saving with Enter (1 = next frame, the original behaviour)
+	annotation_step = max(1, int(config['DEFAULT'].get('annotation_step', '1')))
 	motion_threshold = -1 * int(config['DEFAULT'].get('motion_threshold', '0'))
 	
 except KeyError as e:
@@ -1153,6 +1155,43 @@ def save_annotation():
 	annot_count += 1	
 	
 
+# ---------- Frame cache ----------
+# Keeps the decoded/motion-processed images of recently shown frames so that going
+# back to a frame (Left arrow, Shift+Enter, jumping between annotated frames) does not
+# seek and re-decode the whole motion window again. Least-recently-used entries are
+# dropped once the cache holds more than FRAME_CACHE_MAX_MB of image data.
+FRAME_CACHE_MAX_MB = 512
+_frame_cache = OrderedDict()
+_frame_cache_bytes = 0
+
+def frame_cache_get(frame_idx):
+	"""Return copies of (fr, motion_image, raw_buf_list) for frame_idx, or None."""
+	entry = _frame_cache.get(frame_idx)
+	if entry is None:
+		return None
+	_frame_cache.move_to_end(frame_idx)
+	c_fr, c_motion, c_buf, _ = entry
+	return c_fr.copy(), c_motion.copy(), list(c_buf)
+
+def frame_cache_put(frame_idx, c_fr, c_motion, c_buf):
+	global _frame_cache_bytes
+	if c_fr is None or c_motion is None:
+		return
+	buf = list(c_buf)
+	nbytes = c_fr.nbytes + c_motion.nbytes + sum(f.nbytes for f in buf)
+	limit = FRAME_CACHE_MAX_MB * 1024 * 1024
+	if nbytes > limit:
+		return
+	old = _frame_cache.pop(frame_idx, None)
+	if old is not None:
+		_frame_cache_bytes -= old[3]
+	_frame_cache[frame_idx] = (c_fr.copy(), c_motion.copy(), buf, nbytes)
+	_frame_cache_bytes += nbytes
+	while _frame_cache_bytes > limit and _frame_cache:
+		_, evicted = _frame_cache.popitem(last=False)
+		_frame_cache_bytes -= evicted[3]
+
+
 # ---------- Tk UI (composite single-image display) ----------
 class AnnotatorTk:
 	def __init__(self, root):
@@ -1272,6 +1311,10 @@ class AnnotatorTk:
 		# ~ root.bind_all('<Right>', lambda e: self.key_step(1))
 		root.bind_all('<space>', lambda e: self.toggle_show_mode())
 		root.bind_all('<Return>', lambda e: self.key_save())
+		# Shift+Enter goes back to the last saved frame (more specific than <Return>, so it
+		# does not also save)
+		root.bind_all('<Shift-Return>', lambda e: self.go_to_last_saved())
+		self.last_saved_frame = None
 
 		# drawing/display state
 		# ~ self.display_size = (video_width, video_height)
@@ -1710,8 +1753,9 @@ class AnnotatorTk:
 
 		if ks == 'Return':
 			save_annotation()
+			self.last_saved_frame = frame_number
 			boxes.clear(); grey_boxes.clear()
-			frame_number = min(frame_number + 1, total_frames - 1)
+			frame_number = min(frame_number + annotation_step, total_frames - 1)
 			frame_updated = True
 			self.seek.set(frame_number)
 			
@@ -1782,7 +1826,8 @@ class AnnotatorTk:
 		save_annotation()
 		boxes.clear(); grey_boxes.clear()
 		global frame_number, frame_updated
-		frame_number = min(frame_number + 1, total_frames - 1)
+		self.last_saved_frame = frame_number
+		frame_number = min(frame_number + annotation_step, total_frames - 1)
 		frame_updated = True
 		self.seek.set(frame_number)
 		try:
@@ -1790,6 +1835,14 @@ class AnnotatorTk:
 			self.draw_seek_ticks()
 		except Exception:
 			pass
+
+	def go_to_last_saved(self):
+		"""Shift+Enter: return to the frame saved most recently, e.g. to fix a mistake."""
+		if self.last_saved_frame is None:
+			print("No frame saved yet in this session.")
+			return
+		self.seek.set(self.last_saved_frame)
+		self.on_seek(str(self.last_saved_frame))
 	
 
 	def redraw(self, temp_rect=None):
@@ -2049,6 +2102,23 @@ class AnnotatorTk:
 			traceback.print_exc()
 		self.root.after(30, self.loop)
 
+	def _load_frame_labels(self):
+		"""Load saved boxes for the current frame, or auto-annotate it if it has none.
+		Returns True when the display needs a redraw."""
+		global boxes, grey_boxes, last_anim_draw
+		try:
+			base = f"{video_label}_{frame_number}"
+			boxes, grey_boxes = annotation_index.load_labels_for_basename(base, fr, original_frame)
+		except Exception as e:
+			print("Error loading saved annotations for", f"{video_label}_{frame_number},", e)
+
+		if boxes or grey_boxes:
+			return False
+		if auto_ann_switch == 1:
+			auto_annotate_local()
+		last_anim_draw = time.time()
+		return True
+
 	def _loop_body(self):
 		global frame_updated, fr, original_frame, motion_image, raw_buf, last_mouse_move, last_anim_draw, boxes, grey_boxes
 
@@ -2074,6 +2144,15 @@ class AnnotatorTk:
 				motion_image = original_frame.copy()
 				raw_buf.clear()
 				need_ = True
+			elif last_frame in _frame_cache:
+				# Revisited frame: reuse the images computed last time instead of
+				# seeking and re-decoding the whole motion window.
+				fr, motion_image, cached_buf = frame_cache_get(last_frame)
+				original_frame = motion_image.copy()
+				raw_buf.clear()
+				raw_buf.extend(cached_buf)
+				if self._load_frame_labels():
+					need_ = True
 			else:
 				capture.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
 				prev_frames = [None] * 3
@@ -2122,23 +2201,10 @@ class AnnotatorTk:
 						red = cv2.addWeighted(gray, lum_weight, diffs[2], rgb_multipliers[0], motion_threshold)
 					motion_image = cv2.merge((blue, green, red)).astype(np.uint8)
 					original_frame = motion_image.copy()
-					
-
-					try:
-						base = f"{video_label}_{frame_number}"
-						boxes, grey_boxes = annotation_index.load_labels_for_basename(base, fr, original_frame)
-					except Exception as e:
-						print("Error loading saved annotations for", f"{video_label}_{frame_number},", e)
-				
-					if boxes or grey_boxes:
-						# ~ print('Annotations found')
-						pass
-					else:
-						if auto_ann_switch == 1:
-							auto_annotate_local()
+					frame_cache_put(last_frame, fr, motion_image, raw_buf)
+					if self._load_frame_labels():
 						need_ = True
-						last_anim_draw = time.time()
-					
+
 		else:
 			if (now - last_mouse_move) > ANIM_STILL_THRESHOLD and (now - last_anim_draw) >= ANIM_DT:
 				last_anim_draw = now
