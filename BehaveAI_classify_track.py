@@ -5,6 +5,7 @@ import os
 import glob
 from ultralytics import YOLO
 import configparser
+from behaveai_train_args import snap_imgsz, parse_train_overrides, load_ultralytics_defaults
 import time
 import shutil
 import tkinter as tk
@@ -281,6 +282,21 @@ try:
 	primary_epochs = int(config['DEFAULT'].get('primary_epochs', '50'))
 	secondary_classifier = config['DEFAULT'].get('secondary_classifier', 'yolo11s-cls.pt')  
 	secondary_epochs = int(config['DEFAULT'].get('secondary_epochs', '50'))
+	# Training/inference resolution (a multiple of 32). The defaults are the values
+	# that were previously hard-coded. Ultralytics stores imgsz in the checkpoint
+	# and predict() reads it back, so one value governs training and inference.
+	primary_imgsz = snap_imgsz(config['DEFAULT'].get('primary_imgsz', '640'), 'primary_imgsz')
+	secondary_imgsz = snap_imgsz(config['DEFAULT'].get('secondary_imgsz', '224'), 'secondary_imgsz')
+	# Ultralytics' own defaults (100 and 8), so nothing changes unless set.
+	train_patience = int(config['DEFAULT'].get('train_patience', '100'))
+	train_workers = int(config['DEFAULT'].get('train_workers', '8'))
+	# Extra model.train() arguments as comma-separated key=value pairs, e.g.
+	# "mosaic=0.0, scale=0.2". Separate lists for detectors and crop classifiers.
+	_ultra_defaults = load_ultralytics_defaults()
+	primary_train_overrides = parse_train_overrides(
+		config['DEFAULT'].get('primary_train_overrides', ''), 'primary_train_overrides', _ultra_defaults)
+	secondary_train_overrides = parse_train_overrides(
+		config['DEFAULT'].get('secondary_train_overrides', ''), 'secondary_train_overrides', _ultra_defaults)
 
 	if hierarchical_mode:
 		secondary_static_project_path = 'model_secondary_static'
@@ -418,7 +434,7 @@ def count_images_in_dataset(path):
 		return 0
 
 
-def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, epochs, imgsz, extra_train_kwargs=None):
+def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, epochs, imgsz, extra_train_kwargs=None, train_overrides=None):
 	"""
 	Decide whether to (re)train a model based on existence and image counts.
 	- If model_path exists and the recorded train_count differs from the current dataset,
@@ -426,8 +442,13 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 	- If model_path does not exist, perform first-time training.
 	extra_train_kwargs, if given, are merged into the model.train(...) call (e.g. to override
 	augmentation defaults for a specific model type such as the head/tail classifier).
+	train_overrides are the user's extra arguments from the INI; extra_train_kwargs win over them.
 	Returns True if a training run was performed, False otherwise.
 	"""
+
+	train_kwargs = dict(patience=train_patience, workers=train_workers)
+	train_kwargs.update(train_overrides or {})
+	train_kwargs.update(extra_train_kwargs or {})
 
 	# Determine whether this is a motion model by naming
 	is_motion_model = ('motion' in model_type.lower()) or ('secondary_motion' in project_path.lower()) or ('primary_motion' in project_path.lower())
@@ -479,7 +500,7 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 					project=project_path,
 					name="train",
 					exist_ok=True,
-					**(extra_train_kwargs or {})
+					**train_kwargs
 				)
 				move_to_expected(project_path, run_name="train", runs_root="runs")
 				print(f'Done training {model_type} model')
@@ -511,7 +532,7 @@ def maybe_retrain(model_type, yaml_path, project_path, model_path, classifier, e
 			project=project_path,
 			name="train",
 			exist_ok=True,
-			**(extra_train_kwargs or {})
+			**train_kwargs
 		)
 		move_to_expected(project_path, run_name="train", runs_root="runs")
 		print(f'Done training {model_type} model')
@@ -561,7 +582,7 @@ if hierarchical_mode:
 			weights_path = os.path.join(model_dir, "train", "weights", "best.pt")
 			
 			maybe_retrain(model_dir, data_dir, model_dir, 
-				weights_path, secondary_classifier, secondary_epochs, 224)
+				weights_path, secondary_classifier, secondary_epochs, secondary_imgsz, train_overrides=secondary_train_overrides)
 
 			# Load the trained model
 			if use_ncnn == 'true':
@@ -594,7 +615,7 @@ if hierarchical_mode:
 			weights_path = os.path.join(model_dir, "train", "weights", "best.pt")
 			
 			maybe_retrain(model_dir, data_dir, model_dir, 
-				weights_path, secondary_classifier, secondary_epochs, 224)
+				weights_path, secondary_classifier, secondary_epochs, secondary_imgsz, train_overrides=secondary_train_overrides)
 
 			# Load the trained model
 			if use_ncnn == 'true':
@@ -632,8 +653,8 @@ if disambiguate_head_tail:
 			if os.path.isdir(data_dir):
 				model_dir = f"model_ornt_static_{primary_class}"
 				weights_path = os.path.join(model_dir, "train", "weights", "best.pt")
-				maybe_retrain(model_dir, data_dir, model_dir, weights_path, secondary_classifier, secondary_epochs, 224,
-							  extra_train_kwargs=ORNT_TRAIN_KWARGS)
+				maybe_retrain(model_dir, data_dir, model_dir, weights_path, secondary_classifier, secondary_epochs, secondary_imgsz,
+							  extra_train_kwargs=ORNT_TRAIN_KWARGS, train_overrides=secondary_train_overrides)
 				if use_ncnn == 'true':
 					ornt_static_models[primary_class] = load_model_with_ncnn_preference(weights_path, "classify")
 				else:
@@ -644,8 +665,8 @@ if disambiguate_head_tail:
 			if os.path.isdir(data_dir):
 				model_dir = f"model_ornt_motion_{primary_class}"
 				weights_path = os.path.join(model_dir, "train", "weights", "best.pt")
-				maybe_retrain(model_dir, data_dir, model_dir, weights_path, secondary_classifier, secondary_epochs, 224,
-							  extra_train_kwargs=ORNT_TRAIN_KWARGS)
+				maybe_retrain(model_dir, data_dir, model_dir, weights_path, secondary_classifier, secondary_epochs, secondary_imgsz,
+							  extra_train_kwargs=ORNT_TRAIN_KWARGS, train_overrides=secondary_train_overrides)
 				if use_ncnn == 'true':
 					ornt_motion_models[primary_class] = load_model_with_ncnn_preference(weights_path, "classify")
 				else:
@@ -687,12 +708,12 @@ def _disambiguate_head_tail(crop_img, head, tail, width, primary_class, is_motio
 #-------CHECK PRIMARY MODEL EXISTS----------
 if primary_static_classes[0] != '0':
 	maybe_retrain('primary static', primary_static_yaml_path, primary_static_project_path, 
-		primary_static_model_path, primary_classifier, primary_epochs, 640)
+		primary_static_model_path, primary_classifier, primary_epochs, primary_imgsz, train_overrides=primary_train_overrides)
 
 
 if primary_motion_classes[0] != '0':
 	maybe_retrain('primary motion', primary_motion_yaml_path, primary_motion_project_path, 
-		primary_motion_model_path, primary_classifier, primary_epochs, 640)
+		primary_motion_model_path, primary_classifier, primary_epochs, primary_imgsz, train_overrides=primary_train_overrides)
 
 
 # --- PARAMETERS -----------------------------------------------------------
