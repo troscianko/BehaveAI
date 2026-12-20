@@ -807,6 +807,11 @@ class SettingsEditorApp(tk.Tk):
 		tab5 = ttk.Frame(notebook)
 		notebook.add(tab5, text='Display Settings')
 
+		# Output video: whether <video>_detected.mp4 is written at all
+		self.detection_video_enabled_var = tk.BooleanVar(value=True)
+		ttk.Checkbutton(tab5, text='Save video copy with bounding boxes', variable=self.detection_video_enabled_var,
+						command=self._set_dirty).pack(anchor='w', pady=(0,8))
+
 		# viewing options
 		ttk.Label(tab5, text='Viewing options').pack(anchor='w')
 		self.line_thickness_var = tk.IntVar(value=1)
@@ -889,6 +894,7 @@ class SettingsEditorApp(tk.Tk):
 
 		# viewing
 		self.line_thickness_var.set(int(d.get('line_thickness', fallback='1')))
+		self.detection_video_enabled_var.set(self._str_to_bool(d.get('detection_video_enabled', fallback='true')))
 		self.font_size_var.set(float(d.get('font_size', fallback='0.6')))
 		self.motion_blocks_static_var.set(self._str_to_bool(d.get('motion_blocks_static', fallback='true')))
 		self.static_blocks_motion_var.set(self._str_to_bool(d.get('static_blocks_motion', fallback='false')))
@@ -1223,6 +1229,7 @@ class SettingsEditorApp(tk.Tk):
 		new_default['dominant_source'] = self.dominant_source_var.get()
 		new_default['scale_factor'] = '1.0'
 		new_default['line_thickness'] = str(self.line_thickness_var.get())
+		new_default['detection_video_enabled'] = str(self.detection_video_enabled_var.get()).lower()
 		new_default['font_size'] = str(self.font_size_var.get())
 		new_default['val_frequency'] = str(self.val_frequency_var.get())
 	
