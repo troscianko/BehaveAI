@@ -1030,6 +1030,7 @@ class CameraProcessor:
 		]
 		if oriented:
 			csv_header += ["angle_deg", "width", "length"]   # same extra columns as batch output
+		csv_header += ["x1", "y1", "x2", "y2"]   # axis-aligned box, same as batch output
 		csv_writer.writerow(csv_header)
 
 		prev_frames = None
@@ -1397,6 +1398,7 @@ class CameraProcessor:
 							csv_row += [f"{angle_deg:.2f}", f"{det['width']:.2f}", f"{length:.2f}"]
 						else:
 							csv_row += ['', '', '']
+					csv_row += [x1, y1, x2, y2]
 					csv_writer.writerow(csv_row)
 
 			# ROI boundary

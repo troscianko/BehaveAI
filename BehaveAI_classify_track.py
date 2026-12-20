@@ -755,6 +755,8 @@ def process_video(file):
 	]
 	if oriented:
 		csv_header += ["angle_deg", "width", "length"]
+	# Axis-aligned box of each detection, appended last so readers of the earlier columns are unaffected
+	csv_header += ["x1", "y1", "x2", "y2"]
 	csv_writer.writerow(csv_header)
 
 	print(f"Processing video: {file}")
@@ -1117,6 +1119,7 @@ def process_video(file):
 						csv_row += [f"{angle_deg:.2f}", f"{det['width']:.2f}", f"{length:.2f}"]
 					else:
 						csv_row += ['', '', '']
+				csv_row += [x1, y1, x2, y2]
 				csv_writer.writerow(csv_row)
 
 
