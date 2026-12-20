@@ -5,6 +5,7 @@ import os
 import glob
 from ultralytics import YOLO
 import configparser
+from behaveai_video_discovery import find_input_videos, order_videos, output_subdir
 import time
 import shutil
 import tkinter as tk
@@ -322,6 +323,11 @@ try:
 	line_thickness = int(config['DEFAULT'].get('line_thickness', '1'))
 	font_size = float(config['DEFAULT'].get('font_size', '0.5'))
 	frame_skip = int(config['DEFAULT'].get('frame_skip', '0'))
+	# Order in which the videos of a batch are processed: 'name' (default) or 'random'.
+	# Random makes a partially finished run a representative sample instead of the first
+	# files alphabetically. video_order_seed pins the shuffle (0 = new order every run).
+	video_order = config['DEFAULT'].get('video_order', 'name').strip().lower()
+	video_order_seed = int(float(config['DEFAULT'].get('video_order_seed', '0') or 0))
 
 	process_noise_pos_ratio = float(config['kalman'].get('process_noise_pos_ratio', '0.05'))
 	process_noise_vel_ratio = float(config['kalman'].get('process_noise_vel_ratio', '0.1'))
@@ -710,7 +716,10 @@ iou = bg.iou  # shared axis-aligned overlap-proportion helper (box_geometry.py)
 
 # --- MAIN PROCESSING -----------------------------------------------------
 def process_video(file):
-	os.makedirs(output_folder, exist_ok=True)
+	# Videos in subfolders of the input folder get the same subfolder in the output
+	# folder (top-level videos are written directly to it, as before).
+	out_dir = os.path.join(output_folder, output_subdir(file, input_folder))
+	os.makedirs(out_dir, exist_ok=True)
 	base = os.path.splitext(os.path.basename(file))[0]
 	cap = cv2.VideoCapture(file)
 	total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -719,7 +728,7 @@ def process_video(file):
 	h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)*scale_factor)
 	fps = cap.get(cv2.CAP_PROP_FPS)
 	writer = cv2.VideoWriter(
-		os.path.join(output_folder, base + "_detected.mp4"),
+		os.path.join(out_dir, base + "_detected.mp4"),
 		cv2.VideoWriter_fourcc(*'mp4v'), fps, (w, h)
 	)
 
@@ -743,7 +752,7 @@ def process_video(file):
 							 merge_aware=merge_aware, frames_per_step=frame_skip + 1)
 
 	prev_frames, frame_idx = None, 0
-	csv_file = open(os.path.join(output_folder, base + "_tracking.csv"), 'w', newline='')
+	csv_file = open(os.path.join(out_dir, base + "_tracking.csv"), 'w', newline='')
 	csv_writer = csv.writer(csv_file)
 	# Updated CSV header with four streams
 	csv_header = [
@@ -1152,5 +1161,13 @@ def process_video(file):
 	print(f"Done processing {base} | {current_fps:.1f} FPS")
 
 if __name__ == '__main__':
-	for vid in glob.glob(os.path.join(input_folder, "*.*")):
+	# Videos in all subfolders of the input folder are processed too.
+	all_videos = order_videos(find_input_videos(input_folder, skip_dirs=[output_folder]),
+							  video_order, video_order_seed)
+	if not all_videos:
+		print(f"No video found under {input_folder} - nothing to process.")
+	else:
+		print(f"Processing {len(all_videos)} video(s) in {video_order if video_order == 'random' else 'name'} order")
+	for n, vid in enumerate(all_videos, 1):
+		print(f"\n[{n}/{len(all_videos)}] {os.path.relpath(vid, input_folder)}")
 		process_video(vid)
